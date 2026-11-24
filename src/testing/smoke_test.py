@@ -11,8 +11,7 @@ import re
 import subprocess
 import sys
 import time
-from typing import Callable, Dict, List, Optional, Sequence, Tuple
-from urllib.error import URLError
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 from urllib.request import Request, urlopen
 
 from dotenv import dotenv_values
@@ -24,6 +23,10 @@ from src.etl.warehouse import (
     SQL_RECOMMENDATIONS_PER_ZONE_PER_DAY,
     SQL_ZONE_MOST_OUT_OF_RANGE,
 )
+from src.spark.dosing_rules import normalize_utc
+
+VALID_RECOMMENDATION_TYPES = frozenset({"ph_up", "ph_down", "add_nutrient", "add_water"})
+VALID_TRIGGER_METRICS = frozenset({"ph", "ec_ms_cm"})
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 DASHBOARD_JSON_DIR = (
@@ -141,6 +144,90 @@ def evaluate_ram_budget(
         oom_containers=oom,
         within_budget=within_budget,
     )
+
+
+def verify_recommendation_traceability_and_cooldown(
+    rec_rows: Sequence[Sequence[Any]],
+    cooldown_rows: Optional[Sequence[Sequence[Any]]] = None,
+) -> Tuple[bool, str]:
+    """Verify all 14 traceability columns and Cooldown enforcement on emitted recommendations."""
+    if not rec_rows:
+        return False, "rt_recommendations has 0 rows"
+
+    by_key: Dict[Tuple[str, str], List[Tuple[Any, Any, str]]] = {}
+    for row in rec_rows:
+        if len(row) != 14 or any(col is None for col in row):
+            rec_id = row[0] if row else "unknown"
+            return False, f"incomplete traceability on recommendation {rec_id}"
+
+        rec_id, zone_id, _pump_id, rec_type, metric, _avg, t_min, t_max, samples, w_start, w_end, dose_ml, cd_until, created_at = row
+        if rec_type not in VALID_RECOMMENDATION_TYPES or metric not in VALID_TRIGGER_METRICS:
+            return False, f"invalid recommendation rule metadata on {rec_id}: {rec_type}/{metric}"
+        if int(samples) <= 0 or float(dose_ml) <= 0.0 or float(t_min) >= float(t_max):
+            return False, f"invalid numeric bounds on recommendation {rec_id}"
+
+        w_start_utc = normalize_utc(w_start)
+        w_end_utc = normalize_utc(w_end)
+        cd_until_utc = normalize_utc(cd_until)
+        created_utc = normalize_utc(created_at)
+        if w_start_utc >= w_end_utc or cd_until_utc <= w_end_utc:
+            return False, f"invalid window/cooldown timestamps on recommendation {rec_id}"
+
+        by_key.setdefault((str(zone_id), str(rec_type)), []).append((created_utc, cd_until_utc, str(rec_id)))
+
+    max_cd_by_key: Dict[Tuple[str, str], Any] = {}
+    for key, events in by_key.items():
+        events.sort(key=lambda item: item[0])
+        prev_cd = None
+        for created_utc, cd_until_utc, rec_id in events:
+            if prev_cd is not None and created_utc < prev_cd:
+                return False, f"Cooldown violated for {key} on {rec_id}: {created_utc.isoformat()} < {prev_cd.isoformat()}"
+            prev_cd = cd_until_utc
+        max_cd_by_key[key] = max(item[1] for item in events)
+
+    if cooldown_rows is not None:
+        stored_cd: Dict[Tuple[str, str], Any] = {
+            (str(r[0]), str(r[1])): normalize_utc(r[2])
+            for r in cooldown_rows
+            if len(r) >= 3 and r[2] is not None
+        }
+        for key, expected_until in max_cd_by_key.items():
+            actual_until = stored_cd.get(key)
+            if actual_until is None or actual_until < expected_until:
+                return False, f"rt_recommendation_cooldown missing/stale for {key}"
+
+    return True, f"{len(rec_rows)} traceable recommendations across {len(by_key)} (Zone, type) keys"
+
+
+def verify_dq_audit_reconciliation(
+    audit_rows: Sequence[Sequence[Any]],
+) -> Tuple[bool, str]:
+    """Verify latest dq_audit_summary reconciliation per (source, dirty_type) for backfill and live."""
+    latest: Dict[Tuple[str, str], Tuple[int, int, float, Any]] = {}
+    for row in audit_rows:
+        source, dtype, inj, det, rate, audited_at = row[0], row[1], int(row[2]), int(row[3]), float(row[4]), row[5]
+        key = (str(source), str(dtype))
+        prev = latest.get(key)
+        if prev is None or audited_at > prev[3]:
+            latest[key] = (inj, det, rate, audited_at)
+
+    expected_types = set(DIRTY_TYPES)
+    for src in ("backfill", "live"):
+        present = {dtype for (s, dtype) in latest if s == src}
+        if not expected_types.issubset(present):
+            return False, f"dq_audit_summary missing {src} types: {sorted(expected_types - present)}"
+
+    for dtype in DIRTY_TYPES:
+        inj, det, rate, _ = latest[("backfill", dtype)]
+        if inj <= 0 or inj != det or rate != 100.0:
+            return False, f"backfill audit mismatch for {dtype}: {det}/{inj} ({rate}%)"
+
+    live_inj = sum(latest[("live", dt)][0] for dt in DIRTY_TYPES)
+    live_det = sum(latest[("live", dt)][1] for dt in DIRTY_TYPES)
+    if live_inj <= 0 or live_det <= 0:
+        return False, f"live audit totals must be positive: injected={live_inj}, detected={live_det}"
+
+    return True, f"backfill 4/4 @ 100.00%, live {live_det}/{live_inj}"
 
 
 def _load_env() -> Dict[str, str]:
@@ -348,10 +435,29 @@ def _check_spark_and_kafka(env: Dict[str, str]) -> Tuple[bool, str]:
 
             cur.execute("SELECT COUNT(*) FROM rt_alerts")
             alert_count = int(cur.fetchone()[0])
-            cur.execute("SELECT COUNT(*) FROM rt_out_of_range_minutes")
-            oor_count = int(cur.fetchone()[0])
-            cur.execute("SELECT COUNT(*) FROM rt_recommendation_cooldown")
-            cd_count = int(cur.fetchone()[0])
+            cur.execute(
+                """
+                SELECT
+                    COUNT(*),
+                    COALESCE(
+                        SUM(
+                            CASE WHEN ph_out_of_range THEN 1 ELSE 0 END
+                            + CASE WHEN ec_out_of_range THEN 1 ELSE 0 END
+                        ),
+                        0
+                    )
+                FROM rt_out_of_range_minutes
+                """
+            )
+            oor_count, oor_total_min = (int(v) for v in cur.fetchone())
+            cur.execute(
+                """
+                SELECT zone_id, recommendation_type, cooldown_until
+                FROM rt_recommendation_cooldown
+                ORDER BY zone_id, recommendation_type
+                """
+            )
+            cd_rows = cur.fetchall()
             cur.execute(
                 """
                 SELECT
@@ -360,19 +466,18 @@ def _check_spark_and_kafka(env: Dict[str, str]) -> Tuple[bool, str]:
                     sample_count, window_start, window_end, recommended_dose_ml,
                     cooldown_until, created_at
                 FROM rt_recommendations
-                ORDER BY created_at DESC
-                LIMIT 5
+                ORDER BY zone_id, recommendation_type, created_at
                 """
             )
             rec_rows = cur.fetchall()
-            if alert_count < 1 or oor_count < 1 or cd_count < 1 or not rec_rows:
+            if alert_count < 1 or oor_count < 1 or oor_total_min <= 0 or not cd_rows or not rec_rows:
                 return False, (
-                    f"spark serving waiting: alerts={alert_count}, oor={oor_count}, "
-                    f"recs={len(rec_rows)}, cooldowns={cd_count}"
+                    f"spark serving waiting: alerts={alert_count}, oor_rows={oor_count}, "
+                    f"oor_min={oor_total_min}, recs={len(rec_rows)}, cooldowns={len(cd_rows)}"
                 )
-            for row in rec_rows:
-                if any(col is None for col in row) or float(row[11]) <= 0.0 or row[12] <= row[10]:
-                    return False, f"incomplete traceability on recommendation {row[0]}"
+            rec_ok, rec_detail = verify_recommendation_traceability_and_cooldown(rec_rows, cd_rows)
+            if not rec_ok:
+                return False, rec_detail
     finally:
         conn.close()
 
@@ -394,16 +499,44 @@ def _check_spark_and_kafka(env: Dict[str, str]) -> Tuple[bool, str]:
         return False, f"Kafka topic {topic} has 0 messages"
 
     return True, (
-        f"5m/30m zones=4/4, rt_alerts={alert_count}, rt_oor={oor_count}, "
-        f"rt_recs>={len(rec_rows)}, cooldowns={cd_count}, kafka_recs={kafka_rec_count}"
+        f"5m/30m zones=4/4, rt_alerts={alert_count}, rt_oor={oor_count} ({oor_total_min} min), "
+        f"rt_recs={len(rec_rows)}, cooldowns={len(cd_rows)}, kafka_recs={kafka_rec_count}"
     )
 
 
 def _check_airflow_and_warehouse(env: Dict[str, str]) -> Tuple[bool, str]:
     airflow_port = int(env.get("AIRFLOW_PORT", "8080"))
-    status, health = _http_json(f"http://127.0.0.1:{airflow_port}/health")
-    if status != 200 or not isinstance(health, dict) or health.get("metadatabase", {}).get("status") != "healthy":
+    airflow_user = env.get("AIRFLOW_ADMIN_USER", "admin")
+    airflow_pass = env.get("AIRFLOW_ADMIN_PASSWORD", "changeme_airflow")
+    base_url = f"http://127.0.0.1:{airflow_port}"
+
+    status, health = _http_json(f"{base_url}/health")
+    if (
+        status != 200
+        or not isinstance(health, dict)
+        or health.get("metadatabase", {}).get("status") != "healthy"
+        or health.get("scheduler", {}).get("status") != "healthy"
+    ):
         return False, f"Airflow health not ready: {health}"
+
+    dag_status, dag_info = _http_json(
+        f"{base_url}/api/v1/dags/greenhouse_hourly_etl",
+        username=airflow_user,
+        password=airflow_pass,
+    )
+    if dag_status != 200 or not isinstance(dag_info, dict) or dag_info.get("is_paused") is not False:
+        return False, f"Airflow DAG greenhouse_hourly_etl not active: {dag_info}"
+
+    runs_status, runs_body = _http_json(
+        f"{base_url}/api/v1/dags/greenhouse_hourly_etl/dagRuns?limit=10",
+        username=airflow_user,
+        password=airflow_pass,
+    )
+    dag_runs = runs_body.get("dag_runs", []) if isinstance(runs_body, dict) else []
+    success_runs = [r for r in dag_runs if isinstance(r, dict) and r.get("state") == "success"]
+    if runs_status != 200 or not success_runs:
+        states = [r.get("state") for r in dag_runs if isinstance(r, dict)]
+        return False, f"Airflow DAG greenhouse_hourly_etl awaiting successful run: {states}"
 
     conn = _connect_pg(env)
     try:
@@ -434,19 +567,16 @@ def _check_airflow_and_warehouse(env: Dict[str, str]) -> Tuple[bool, str]:
 
             cur.execute(
                 """
-                SELECT source, dirty_type, injected_count, detected_count, detection_rate_pct
+                SELECT DISTINCT ON (source, dirty_type)
+                    source, dirty_type, injected_count, detected_count, detection_rate_pct, audited_at
                 FROM dq_audit_summary
-                ORDER BY source, dirty_type
+                ORDER BY source, dirty_type, audited_at DESC
                 """
             )
             audit_rows = cur.fetchall()
-            bf_rows = [r for r in audit_rows if r[0] == "backfill"]
-            live_rows = [r for r in audit_rows if r[0] == "live"]
-            if len(bf_rows) != 4 or len(live_rows) != 4:
-                return False, f"dq_audit_summary incomplete: backfill={len(bf_rows)}, live={len(live_rows)}"
-            for _, dtype, inj, det, rate in bf_rows:
-                if inj <= 0 or inj != det or float(rate) != 100.0:
-                    return False, f"backfill audit mismatch for {dtype}: {det}/{inj} ({rate}%)"
+            audit_ok, audit_detail = verify_dq_audit_reconciliation(audit_rows)
+            if not audit_ok:
+                return False, audit_detail
 
             cur.execute(SQL_ZONE_MOST_OUT_OF_RANGE)
             oor_rank = cur.fetchall()
@@ -459,8 +589,8 @@ def _check_airflow_and_warehouse(env: Dict[str, str]) -> Tuple[bool, str]:
 
     top_zone, _, _, _, _, top_oor_min, top_alerts = oor_rank[0]
     return True, (
-        f"Airflow healthy, Star Schema {counts}, backfill audit 4/4 @ 100.00%, "
-        f"top OOR Zone={top_zone} ({top_oor_min} min / {top_alerts} Alerts), "
+        f"Airflow healthy ({len(success_runs)} success run), Star Schema {counts}, "
+        f"DQ Audit ({audit_detail}), top OOR Zone={top_zone} ({top_oor_min} min / {top_alerts} Alerts), "
         f"daily rec rows={len(daily_recs)}"
     )
 
@@ -487,9 +617,16 @@ def _check_grafana(env: Dict[str, str]) -> Tuple[bool, str]:
     if s_status != 200 or not isinstance(s_body, list):
         return False, "Grafana dashboard search failed"
     uids = {item.get("uid") for item in s_body if isinstance(item, dict)}
-    expected_uids = {"greenhouse-realtime-monitor", "greenhouse-historical-analytics"}
-    if not expected_uids.issubset(uids):
-        return False, f"Missing provisioned dashboards: {expected_uids - uids}"
+    expected_uids = ("greenhouse-realtime-monitor", "greenhouse-historical-analytics")
+    if not set(expected_uids).issubset(uids):
+        return False, f"Missing provisioned dashboards: {set(expected_uids) - uids}"
+
+    for uid in expected_uids:
+        d_status, d_body = _http_json(
+            f"{base}/api/dashboards/uid/{uid}", username=user, password=password
+        )
+        if d_status != 200 or not isinstance(d_body, dict) or d_body.get("dashboard", {}).get("uid") != uid:
+            return False, f"Grafana /api/dashboards/uid/{uid} invalid (HTTP {d_status})"
 
     panel_queries = 0
     for json_name in (

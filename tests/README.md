@@ -22,7 +22,7 @@ cd "Project Akhir/PID-C-XX"
 ./scripts/smoke_test.sh
 ```
 
-Jalankan *cold boot* penuh dari nol diikuti seluruh suite `pytest`:
+Jalankan *cold boot* penuh dari nol diikuti seluruh suite `pytest` (gunakan `--help` untuk opsi lengkap):
 
 ```bash
 cd "Project Akhir/PID-C-XX"
