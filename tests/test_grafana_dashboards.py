@@ -1,7 +1,9 @@
+import base64
 import json
 from pathlib import Path
 import re
 import sys
+from urllib.request import Request, urlopen
 
 import yaml
 
@@ -17,14 +19,23 @@ HISTORICAL_JSON = PROVISIONING_DIR / "dashboards" / "json" / "greenhouse-histori
 AVOID_TERMS = (
     "block",
     "rack",
+    "tank",
     "bed-group",
     "plant",
     "vegetable",
     "species",
+    "node",
     "hardware",
+    "unit",
+    "log",
+    "packet",
+    "payload",
+    "record",
     "warning",
     "alarm",
     "notification",
+    "action",
+    "command",
     "dosing alert",
     "throttle",
     "debounce",
@@ -32,6 +43,7 @@ AVOID_TERMS = (
     "downtime",
     "violation time",
     "excursion length",
+    "noise",
     "corruption",
     "fake error",
     "answer key",
@@ -43,15 +55,46 @@ AVOID_TERMS = (
 )
 
 
-def _iter_panel_queries(dashboard: dict) -> list[tuple[str, str]]:
-    queries: list[tuple[str, str]] = []
+def _load_dashboards() -> tuple[dict, dict]:
+    return (
+        json.loads(REALTIME_JSON.read_text(encoding="utf-8")),
+        json.loads(HISTORICAL_JSON.read_text(encoding="utf-8")),
+    )
+
+
+def _iter_panel_targets(dashboard: dict) -> list[tuple[str, dict]]:
+    items: list[tuple[str, dict]] = []
     for panel in dashboard.get("panels", []):
         title = panel.get("title", "")
         for target in panel.get("targets", []):
-            raw_sql = target.get("rawSql")
-            if raw_sql:
-                queries.append((title, raw_sql))
-    return queries
+            items.append((title, target))
+    return items
+
+
+def _load_env() -> dict[str, str | None]:
+    from dotenv import dotenv_values
+
+    return {
+        **dotenv_values(PROJECT_ROOT / ".env.example"),
+        **dotenv_values(PROJECT_ROOT / ".env"),
+    }
+
+
+def _grafana_http_json(
+    method: str,
+    path: str,
+    base_url: str,
+    auth_token: str,
+    body: dict | None = None,
+) -> tuple[int, dict | list]:
+    headers = {"Authorization": f"Basic {auth_token}"}
+    data = None
+    if body is not None:
+        headers["Content-Type"] = "application/json"
+        data = json.dumps(body).encode("utf-8")
+    req = Request(f"{base_url}{path}", data=data, headers=headers, method=method)
+    with urlopen(req, timeout=10) as resp:
+        return resp.status, json.loads(resp.read().decode("utf-8"))
 
 
 def test_grafana_provisioning_dashboards_and_compose_contract() -> None:
@@ -89,83 +132,60 @@ def test_grafana_provisioning_dashboards_and_compose_contract() -> None:
 
     assert REALTIME_JSON.exists(), "greenhouse-realtime-monitor.json must exist"
     assert HISTORICAL_JSON.exists(), "greenhouse-historical-analytics.json must exist"
-
-    rt = json.loads(REALTIME_JSON.read_text(encoding="utf-8"))
-    hist = json.loads(HISTORICAL_JSON.read_text(encoding="utf-8"))
+    rt, hist = _load_dashboards()
 
     assert rt["title"] == "Greenhouse Real-Time Monitor"
     assert rt["refresh"] == "5s"
     assert hist["title"] == "Greenhouse Historical Analytics & Data Quality"
     assert hist["time"]["from"] == "now-7d"
 
-    rt_queries = _iter_panel_queries(rt)
-    hist_queries = _iter_panel_queries(hist)
-    assert len(rt_queries) >= 7
-    assert len(hist_queries) >= 7
+    rt_targets = _iter_panel_targets(rt)
+    hist_targets = _iter_panel_targets(hist)
+    assert len(rt_targets) >= 7
+    assert len(hist_targets) >= 7
 
-    rt_sql_blob = "\n".join(sql for _, sql in rt_queries)
-    for tbl in (
+    rt_sql_blob = "\n".join(t["rawSql"] for _, t in rt_targets if t.get("rawSql"))
+    for token in (
         "rt_zone_aggregates",
         "rt_alerts",
         "rt_out_of_range_minutes",
         "rt_recommendations",
         "rt_recommendation_cooldown",
+        "water_temp_status",
+        "air_temp_status",
+        "humidity_status",
     ):
-        assert tbl in rt_sql_blob, f"Real-Time dashboard must query {tbl}"
+        assert token in rt_sql_blob, f"Real-Time dashboard must include {token}"
 
-    hist_sql_blob = "\n".join(sql for _, sql in hist_queries)
-    for tbl in (
+    hist_sql_blob = "\n".join(t["rawSql"] for _, t in hist_targets if t.get("rawSql"))
+    for token in (
         "fact_zone_hourly",
         "fact_alert",
         "fact_recommendation",
         "dq_audit_summary",
+        "avg_water_temp",
+        "backfill",
+        "live",
     ):
-        assert tbl in hist_sql_blob, f"Historical dashboard must query {tbl}"
-    assert "backfill" in hist_sql_blob and "live" in hist_sql_blob
+        assert token in hist_sql_blob, f"Historical dashboard must include {token}"
 
     for dash in (rt, hist):
-        for panel in dash["panels"]:
-            title_lower = panel["title"].lower()
+        texts_to_check = [dash["title"], *dash.get("tags", [])]
+        texts_to_check.extend(panel["title"] for panel in dash["panels"])
+        for text in texts_to_check:
+            lowered = str(text).lower()
             for avoided in AVOID_TERMS:
-                assert not re.search(rf"\b{re.escape(avoided)}\b", title_lower), (
-                    f"Panel title {panel['title']!r} contains avoided term {avoided!r}"
+                assert not re.search(rf"\b{re.escape(avoided)}\b", lowered), (
+                    f"Text {text!r} contains avoided term {avoided!r}"
                 )
-            for target in panel.get("targets", []):
-                assert target["datasource"]["uid"] == "greenhouse-dw-postgres"
+        for _, target in _iter_panel_targets(dash):
+            assert target["datasource"]["uid"] == "greenhouse-dw-postgres"
 
 
-def _load_env() -> dict[str, str | None]:
-    from dotenv import dotenv_values
-
-    return {
-        **dotenv_values(PROJECT_ROOT / ".env.example"),
-        **dotenv_values(PROJECT_ROOT / ".env"),
-    }
-
-
-def test_all_dashboard_panel_queries_execute_cleanly_in_postgres_and_live_grafana() -> None:
-    import base64
-    from urllib.request import Request, urlopen
+def test_all_dashboard_sql_queries_execute_cleanly_in_postgres() -> None:
     import psycopg2
 
     env_vals = _load_env()
-    grafana_port = int(str(env_vals.get("GRAFANA_PORT", "3000")))
-    grafana_user = str(env_vals.get("GRAFANA_ADMIN_USER", "admin"))
-    grafana_pass = str(env_vals.get("GRAFANA_ADMIN_PASSWORD", "changeme_grafana"))
-    base_url = f"http://127.0.0.1:{grafana_port}"
-    auth_token = base64.b64encode(f"{grafana_user}:{grafana_pass}".encode("utf-8")).decode("ascii")
-
-    def _http_json(method: str, path: str, body: dict | None = None) -> tuple[int, dict | list]:
-        headers = {"Authorization": f"Basic {auth_token}"}
-        data = None
-        if body is not None:
-            headers["Content-Type"] = "application/json"
-            data = json.dumps(body).encode("utf-8")
-        req = Request(f"{base_url}{path}", data=data, headers=headers, method=method)
-        with urlopen(req, timeout=10) as resp:
-            return resp.status, json.loads(resp.read().decode("utf-8"))
-
-    # 1) Verify every rawSql directly against PostgreSQL greenhouse_dw
     conn = psycopg2.connect(
         host="127.0.0.1",
         port=int(str(env_vals.get("WAREHOUSE_PORT", "5432"))),
@@ -173,39 +193,47 @@ def test_all_dashboard_panel_queries_execute_cleanly_in_postgres_and_live_grafan
         user=str(env_vals.get("WAREHOUSE_USER", "dw_user")),
         password=str(env_vals.get("WAREHOUSE_PASSWORD", "changeme_dw_pass")),
     )
-    rt = json.loads(REALTIME_JSON.read_text(encoding="utf-8"))
-    hist = json.loads(HISTORICAL_JSON.read_text(encoding="utf-8"))
+    rt, hist = _load_dashboards()
     try:
         with conn.cursor() as cur:
             for dash in (rt, hist):
-                for title, raw_sql in _iter_panel_queries(dash):
-                    cur.execute(raw_sql)
-                    rows = cur.fetchall()
-                    assert rows is not None, f"Query failed for panel {title!r}"
+                for title, target in _iter_panel_targets(dash):
+                    cur.execute(target["rawSql"])
+                    assert cur.fetchall() is not None, f"Query failed for panel {title!r}"
     finally:
         conn.close()
 
-    # 2) Verify Grafana HTTP API health, datasource, and provisioned dashboards
-    health_status, health_body = _http_json("GET", "/api/health")
+
+def test_live_grafana_api_serves_provisioned_dashboards_and_executes_all_panels() -> None:
+    env_vals = _load_env()
+    grafana_port = int(str(env_vals.get("GRAFANA_PORT", "3000")))
+    grafana_user = str(env_vals.get("GRAFANA_ADMIN_USER", "admin"))
+    grafana_pass = str(env_vals.get("GRAFANA_ADMIN_PASSWORD", "changeme_grafana"))
+    base_url = f"http://127.0.0.1:{grafana_port}"
+    auth_token = base64.b64encode(f"{grafana_user}:{grafana_pass}".encode("utf-8")).decode("ascii")
+
+    health_status, health_body = _grafana_http_json("GET", "/api/health", base_url, auth_token)
     assert health_status == 200
     assert health_body["database"] == "ok"
 
-    ds_status, ds_body = _http_json("GET", "/api/datasources/uid/greenhouse-dw-postgres")
+    ds_status, ds_body = _grafana_http_json(
+        "GET", "/api/datasources/uid/greenhouse-dw-postgres", base_url, auth_token
+    )
     assert ds_status == 200
     assert ds_body["type"] == "grafana-postgresql-datasource"
 
-    search_status, search_body = _http_json("GET", "/api/search?type=dash-db")
+    search_status, search_body = _grafana_http_json("GET", "/api/search?type=dash-db", base_url, auth_token)
     assert search_status == 200
     uids = {item["uid"]: item["title"] for item in search_body}
     assert uids["greenhouse-realtime-monitor"] == "Greenhouse Real-Time Monitor"
     assert uids["greenhouse-historical-analytics"] == "Greenhouse Historical Analytics & Data Quality"
 
     for uid in ("greenhouse-realtime-monitor", "greenhouse-historical-analytics"):
-        d_status, d_body = _http_json("GET", f"/api/dashboards/uid/{uid}")
+        d_status, d_body = _grafana_http_json("GET", f"/api/dashboards/uid/{uid}", base_url, auth_token)
         assert d_status == 200
         assert d_body["dashboard"]["uid"] == uid
 
-    # 3) Execute every panel target via Grafana /api/ds/query proxy
+    rt, hist = _load_dashboards()
     for dash in (rt, hist):
         for panel in dash["panels"]:
             queries = [
@@ -219,13 +247,14 @@ def test_all_dashboard_panel_queries_execute_cleanly_in_postgres_and_live_grafan
                 for t in panel.get("targets", [])
                 if t.get("rawSql")
             ]
-            q_status, q_body = _http_json(
+            q_status, q_body = _grafana_http_json(
                 "POST",
                 "/api/ds/query",
+                base_url,
+                auth_token,
                 {"from": "now-7d", "to": "now", "queries": queries},
             )
             assert q_status == 200, f"Grafana query failed for {panel['title']!r}"
             for ref_id, res in q_body["results"].items():
                 assert "error" not in res, f"Panel {panel['title']!r} ({ref_id}) error: {res.get('error')}"
                 assert res.get("frames"), f"Panel {panel['title']!r} ({ref_id}) returned no frames"
-

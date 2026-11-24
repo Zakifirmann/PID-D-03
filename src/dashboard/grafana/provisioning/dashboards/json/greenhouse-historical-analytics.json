@@ -69,7 +69,7 @@
     {
       "id": 4,
       "type": "timeseries",
-      "title": "7-Day Diurnal Air Temperature (C) & Humidity (%)",
+      "title": "7-Day Diurnal Water Temp (C), Air Temp (C) & Humidity (%)",
       "gridPos": { "h": 7, "w": 12, "x": 12, "y": 7 },
       "datasource": { "type": "postgres", "uid": "greenhouse-dw-postgres" },
       "fieldConfig": { "defaults": { "decimals": 1 } },
@@ -89,13 +89,21 @@
           "editorMode": "code",
           "datasource": { "type": "postgres", "uid": "greenhouse-dw-postgres" },
           "rawSql": "SELECT\n    dt.full_timestamp_utc AS \"time\",\n    dz.zone_id || ' Humidity (%)' AS metric,\n    fzh.avg_humidity::double precision AS value\nFROM fact_zone_hourly fzh\nJOIN dim_zone dz ON fzh.zone_key = dz.zone_key\nJOIN dim_time dt ON fzh.time_key = dt.time_key\nWHERE fzh.avg_humidity IS NOT NULL\nORDER BY dt.full_timestamp_utc ASC;"
+        },
+        {
+          "refId": "C",
+          "format": "time_series",
+          "rawQuery": true,
+          "editorMode": "code",
+          "datasource": { "type": "postgres", "uid": "greenhouse-dw-postgres" },
+          "rawSql": "SELECT\n    dt.full_timestamp_utc AS \"time\",\n    dz.zone_id || ' Water Temp (C)' AS metric,\n    fzh.avg_water_temp::double precision AS value\nFROM fact_zone_hourly fzh\nJOIN dim_zone dz ON fzh.zone_key = dz.zone_key\nJOIN dim_time dt ON fzh.time_key = dt.time_key\nWHERE fzh.avg_water_temp IS NOT NULL\nORDER BY dt.full_timestamp_utc ASC;"
         }
       ]
     },
     {
       "id": 5,
       "type": "barchart",
-      "title": "Zone Most Frequently Outside Optimal Conditions (Out-of-Range Minutes)",
+      "title": "Zone Most Frequently Outside Optimal Conditions (Out-of-Range Duration)",
       "gridPos": { "h": 8, "w": 12, "x": 0, "y": 14 },
       "datasource": { "type": "postgres", "uid": "greenhouse-dw-postgres" },
       "options": { "orientation": "horizontal", "showValue": "always", "stacking": "none" },
@@ -106,7 +114,7 @@
           "rawQuery": true,
           "editorMode": "code",
           "datasource": { "type": "postgres", "uid": "greenhouse-dw-postgres" },
-          "rawSql": "SELECT\n    dz.zone_id,\n    COALESCE(SUM(fzh.out_of_range_minutes_ph), 0)::bigint AS total_oor_ph_min,\n    COALESCE(SUM(fzh.out_of_range_minutes_ec), 0)::bigint AS total_oor_ec_min,\n    COALESCE(SUM(fzh.out_of_range_minutes_ph + fzh.out_of_range_minutes_ec), 0)::bigint AS total_oor_minutes\nFROM dim_zone dz\nLEFT JOIN fact_zone_hourly fzh ON fzh.zone_key = dz.zone_key\nGROUP BY dz.zone_id\nORDER BY total_oor_minutes DESC, dz.zone_id ASC;"
+          "rawSql": "SELECT\n    dz.zone_id,\n    COALESCE(SUM(fzh.out_of_range_minutes_ph), 0)::bigint AS total_out_of_range_minutes_ph,\n    COALESCE(SUM(fzh.out_of_range_minutes_ec), 0)::bigint AS total_out_of_range_minutes_ec,\n    COALESCE(SUM(fzh.out_of_range_minutes_ph + fzh.out_of_range_minutes_ec), 0)::bigint AS total_out_of_range_minutes\nFROM dim_zone dz\nLEFT JOIN fact_zone_hourly fzh ON fzh.zone_key = dz.zone_key\nGROUP BY dz.zone_id\nORDER BY total_out_of_range_minutes DESC, dz.zone_id ASC;"
         }
       ]
     },
@@ -124,14 +132,14 @@
           "rawQuery": true,
           "editorMode": "code",
           "datasource": { "type": "postgres", "uid": "greenhouse-dw-postgres" },
-          "rawSql": "SELECT\n    dt.date::text || ' | ' || dz.zone_id AS day_zone,\n    COUNT(fr.rec_id)::bigint AS recommendation_count,\n    COALESCE(SUM(fr.recommended_dose_ml), 0)::double precision AS total_dose_ml\nFROM fact_recommendation fr\nJOIN dim_zone dz ON fr.zone_key = dz.zone_key\nJOIN dim_time dt ON fr.time_key = dt.time_key\nGROUP BY dt.date, dz.zone_id\nORDER BY dt.date ASC, dz.zone_id ASC;"
+          "rawSql": "SELECT\n    dt.date::text || ' | ' || dz.zone_id AS day_zone,\n    COUNT(fr.rec_id)::bigint AS recommendation_count\nFROM fact_recommendation fr\nJOIN dim_zone dz ON fr.zone_key = dz.zone_key\nJOIN dim_time dt ON fr.time_key = dt.time_key\nGROUP BY dt.date, dz.zone_id\nORDER BY dt.date ASC, dz.zone_id ASC;"
         }
       ]
     },
     {
       "id": 7,
       "type": "table",
-      "title": "Zone Optimal Compliance Ranking & Daily Dosing Recommendation Detail",
+      "title": "Zone Optimal Compliance Ranking & Alert Totals",
       "gridPos": { "h": 7, "w": 24, "x": 0, "y": 22 },
       "datasource": { "type": "postgres", "uid": "greenhouse-dw-postgres" },
       "options": { "showHeader": true, "cellHeight": "sm" },
@@ -142,7 +150,7 @@
           "rawQuery": true,
           "editorMode": "code",
           "datasource": { "type": "postgres", "uid": "greenhouse-dw-postgres" },
-          "rawSql": "SELECT\n    dz.zone_id,\n    dz.zone_name,\n    dc.crop_name,\n    COALESCE(SUM(fzh.out_of_range_minutes_ph), 0)::bigint AS total_oor_ph_min,\n    COALESCE(SUM(fzh.out_of_range_minutes_ec), 0)::bigint AS total_oor_ec_min,\n    COALESCE(SUM(fzh.out_of_range_minutes_ph + fzh.out_of_range_minutes_ec), 0)::bigint AS total_oor_minutes,\n    COALESCE(al.alert_count, 0)::bigint AS total_alerts,\n    COALESCE(rc.rec_count, 0)::bigint AS total_recommendations,\n    COALESCE(rc.total_dose_ml, 0)::double precision AS total_dose_ml\nFROM dim_zone dz\nJOIN dim_crop dc ON dz.crop_key = dc.crop_key\nLEFT JOIN fact_zone_hourly fzh ON fzh.zone_key = dz.zone_key\nLEFT JOIN (\n    SELECT zone_key, COUNT(*) AS alert_count\n    FROM fact_alert\n    GROUP BY zone_key\n) al ON al.zone_key = dz.zone_key\nLEFT JOIN (\n    SELECT zone_key, COUNT(*) AS rec_count, SUM(recommended_dose_ml) AS total_dose_ml\n    FROM fact_recommendation\n    GROUP BY zone_key\n) rc ON rc.zone_key = dz.zone_key\nGROUP BY dz.zone_id, dz.zone_name, dc.crop_name, al.alert_count, rc.rec_count, rc.total_dose_ml\nORDER BY total_oor_minutes DESC, total_alerts DESC, dz.zone_id ASC;"
+          "rawSql": "SELECT\n    dz.zone_id,\n    dz.zone_name,\n    dc.crop_name,\n    COALESCE(SUM(fzh.out_of_range_minutes_ph), 0)::bigint AS total_out_of_range_minutes_ph,\n    COALESCE(SUM(fzh.out_of_range_minutes_ec), 0)::bigint AS total_out_of_range_minutes_ec,\n    COALESCE(SUM(fzh.out_of_range_minutes_ph + fzh.out_of_range_minutes_ec), 0)::bigint AS total_out_of_range_minutes,\n    COALESCE(al.alert_count, 0)::bigint AS total_alerts,\n    COALESCE(rc.rec_count, 0)::bigint AS total_recommendations,\n    COALESCE(rc.total_dose_ml, 0)::double precision AS total_dose_ml\nFROM dim_zone dz\nJOIN dim_crop dc ON dz.crop_key = dc.crop_key\nLEFT JOIN fact_zone_hourly fzh ON fzh.zone_key = dz.zone_key\nLEFT JOIN (\n    SELECT zone_key, COUNT(*) AS alert_count\n    FROM fact_alert\n    GROUP BY zone_key\n) al ON al.zone_key = dz.zone_key\nLEFT JOIN (\n    SELECT zone_key, COUNT(*) AS rec_count, SUM(recommended_dose_ml) AS total_dose_ml\n    FROM fact_recommendation\n    GROUP BY zone_key\n) rc ON rc.zone_key = dz.zone_key\nGROUP BY dz.zone_id, dz.zone_name, dc.crop_name, al.alert_count, rc.rec_count, rc.total_dose_ml\nORDER BY total_out_of_range_minutes DESC, total_alerts DESC, dz.zone_id ASC;"
         }
       ]
     },
@@ -160,7 +168,7 @@
           "rawQuery": true,
           "editorMode": "code",
           "datasource": { "type": "postgres", "uid": "greenhouse-dw-postgres" },
-          "rawSql": "SELECT\n    dirty_type,\n    injected_count,\n    detected_count,\n    detection_rate_pct::double precision AS detection_rate_pct,\n    remediation_strategy,\n    run_id,\n    audited_at\nFROM dq_audit_summary\nWHERE source = 'backfill'\nORDER BY dirty_type ASC;"
+          "rawSql": "SELECT DISTINCT ON (dirty_type)\n    dirty_type,\n    injected_count,\n    detected_count,\n    detection_rate_pct::double precision AS detection_rate_pct,\n    remediation_strategy,\n    run_id,\n    audited_at\nFROM dq_audit_summary\nWHERE source = 'backfill'\nORDER BY dirty_type ASC, audited_at DESC;"
         }
       ]
     },
@@ -178,7 +186,7 @@
           "rawQuery": true,
           "editorMode": "code",
           "datasource": { "type": "postgres", "uid": "greenhouse-dw-postgres" },
-          "rawSql": "SELECT\n    dirty_type,\n    injected_count,\n    detected_count,\n    detection_rate_pct::double precision AS detection_rate_pct,\n    remediation_strategy,\n    run_id,\n    audited_at\nFROM dq_audit_summary\nWHERE source = 'live'\nORDER BY dirty_type ASC;"
+          "rawSql": "SELECT DISTINCT ON (dirty_type)\n    dirty_type,\n    injected_count,\n    detected_count,\n    detection_rate_pct::double precision AS detection_rate_pct,\n    remediation_strategy,\n    run_id,\n    audited_at\nFROM dq_audit_summary\nWHERE source = 'live'\nORDER BY dirty_type ASC, audited_at DESC;"
         }
       ]
     }
