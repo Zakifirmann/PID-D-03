@@ -240,8 +240,10 @@ def _mean_or_none(values: List[float], digits: int) -> Optional[float]:
 def compute_window_aggregates(
     readings: Iterable[CleanedReading],
     window_sizes_min: Sequence[int] = (5, 30),
+    active_keys: Optional[Iterable[Tuple[str, int, datetime]]] = None,
 ) -> List[ZoneWindowAggregate]:
     """Compute aligned windowed averages per Zone for all requested window sizes."""
+    allowed_keys = set(active_keys) if active_keys is not None else None
     grouped: Dict[Tuple[str, int, datetime], List[CleanedReading]] = {}
 
     for reading in readings:
@@ -250,6 +252,8 @@ def compute_window_aggregates(
         for win_min in window_sizes_min:
             win_start = _floor_utc_window(reading.event_time_utc, win_min)
             key = (reading.zone_id, win_min, win_start)
+            if allowed_keys is not None and key not in allowed_keys:
+                continue
             grouped.setdefault(key, []).append(reading)
 
     results: List[ZoneWindowAggregate] = []
@@ -282,30 +286,29 @@ def compute_window_aggregates(
 def compute_out_of_range_minutes(
     readings: Iterable[CleanedReading],
     thresholds_by_zone: Dict[str, CropThresholds],
+    active_buckets: Optional[Iterable[Tuple[str, datetime]]] = None,
 ) -> List[OutOfRangeMinute]:
     """Compute minute-bucket Out-of-Range Duration flags for pH and EC per Zone."""
+    allowed_buckets = set(active_buckets) if active_buckets is not None else None
     by_zone_min: Dict[Tuple[str, datetime], List[CleanedReading]] = {}
     for reading in readings:
         if reading.device_type != "nutrient":
             continue
         bucket_min = reading.event_time_utc.replace(second=0, microsecond=0)
-        by_zone_min.setdefault((reading.zone_id, bucket_min), []).append(reading)
+        key = (reading.zone_id, bucket_min)
+        if allowed_buckets is not None and key not in allowed_buckets:
+            continue
+        by_zone_min.setdefault(key, []).append(reading)
 
     results: List[OutOfRangeMinute] = []
     for (zone_id, bucket_min), bucket in sorted(by_zone_min.items()):
         thresholds = thresholds_by_zone.get(zone_id)
         if thresholds is None:
             continue
-        ph_vals = [float(r.metrics["ph"]) for r in bucket if "ph" in r.metrics]
-        ec_vals = [float(r.metrics["ec_ms_cm"]) for r in bucket if "ec_ms_cm" in r.metrics]
-        ph_out = False
-        if ph_vals:
-            mean_ph = sum(ph_vals) / len(ph_vals)
-            ph_out = mean_ph < thresholds.ph_min or mean_ph > thresholds.ph_max
-        ec_out = False
-        if ec_vals:
-            mean_ec = sum(ec_vals) / len(ec_vals)
-            ec_out = mean_ec < thresholds.ec_min or mean_ec > thresholds.ec_max
+        mean_ph = _mean_or_none([float(r.metrics["ph"]) for r in bucket if "ph" in r.metrics], 6)
+        mean_ec = _mean_or_none([float(r.metrics["ec_ms_cm"]) for r in bucket if "ec_ms_cm" in r.metrics], 6)
+        ph_out = mean_ph is not None and (mean_ph < thresholds.ph_min or mean_ph > thresholds.ph_max)
+        ec_out = mean_ec is not None and (mean_ec < thresholds.ec_min or mean_ec > thresholds.ec_max)
 
         results.append(
             OutOfRangeMinute(
@@ -321,7 +324,7 @@ def compute_out_of_range_minutes(
 class RollingWindowStore:
     """In-memory deduplicating sliding buffer for rolling 5/10/30-minute windows."""
 
-    def __init__(self, retention_minutes: int = 35) -> None:
+    def __init__(self, retention_minutes: int = 60) -> None:
         self.retention_minutes = retention_minutes
         self._items: Dict[Tuple[str, datetime, str], CleanedReading] = {}
 

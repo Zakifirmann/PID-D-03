@@ -34,8 +34,15 @@ def _retry_until_ready(label: str, fn: Callable[[], T]) -> T:
 class CropThresholdRepository:
     """Loads Zone -> Crop thresholds from MySQL with a short TTL cache."""
 
-    def __init__(self, ttl_seconds: float = 30.0) -> None:
+    def __init__(
+        self,
+        ttl_seconds: float = 30.0,
+        fetcher: Optional[Callable[[], Dict[str, CropThresholds]]] = None,
+        clock: Optional[Callable[[], float]] = None,
+    ) -> None:
         self.ttl_seconds = ttl_seconds
+        self._fetcher = fetcher
+        self._clock = clock or time.monotonic
         self._cache: Dict[str, CropThresholds] = {}
         self._last_loaded_mono: float = 0.0
 
@@ -95,18 +102,19 @@ class CropThresholdRepository:
 
     def get_thresholds(self) -> Dict[str, CropThresholds]:
         """Return cached Zone thresholds, refreshing from MySQL after ttl_seconds."""
-        now_mono = time.monotonic()
+        now_mono = self._clock()
+        fetch_fn = self._fetcher or self._fetch_from_mysql
         if not self._cache:
             self._cache = _retry_until_ready(
                 f"MySQL {self._host}:{self._port}",
-                self._fetch_from_mysql,
+                fetch_fn,
             )
             self._last_loaded_mono = now_mono
             return self._cache
 
         if (now_mono - self._last_loaded_mono) >= self.ttl_seconds:
             try:
-                self._cache = self._fetch_from_mysql()
+                self._cache = fetch_fn()
                 self._last_loaded_mono = now_mono
             except Exception as exc:
                 print(f"Threshold refresh failed, using cached values: {exc}", flush=True)
@@ -176,6 +184,7 @@ class PostgresServingSink:
                 avg_light_lux = EXCLUDED.avg_light_lux,
                 sample_count = EXCLUDED.sample_count,
                 updated_at = NOW()
+            WHERE EXCLUDED.sample_count >= rt_zone_aggregates.sample_count
         """
         values = [
             (
@@ -235,8 +244,8 @@ class PostgresServingSink:
                 zone_id, bucket_minute, ph_out_of_range, ec_out_of_range, updated_at
             ) VALUES %s
             ON CONFLICT (zone_id, bucket_minute) DO UPDATE SET
-                ph_out_of_range = rt_out_of_range_minutes.ph_out_of_range OR EXCLUDED.ph_out_of_range,
-                ec_out_of_range = rt_out_of_range_minutes.ec_out_of_range OR EXCLUDED.ec_out_of_range,
+                ph_out_of_range = EXCLUDED.ph_out_of_range,
+                ec_out_of_range = EXCLUDED.ec_out_of_range,
                 updated_at = NOW()
         """
         values = [

@@ -57,7 +57,7 @@ def main() -> None:
     spark = build_spark_session()
     threshold_repo = CropThresholdRepository(ttl_seconds=30.0)
     serving_sink = PostgresServingSink()
-    window_store = RollingWindowStore(retention_minutes=35)
+    window_store = RollingWindowStore(retention_minutes=60)
 
     # Warm MySQL threshold lookup before starting the streaming loop.
     threshold_repo.get_thresholds()
@@ -80,9 +80,21 @@ def main() -> None:
         retained = window_store.add_and_prune(cleaned_batch)
         thresholds = threshold_repo.get_thresholds()
 
-        aggregates = compute_window_aggregates(retained, window_sizes_min=(5, 30))
+        active_agg_keys = {
+            (r.zone_id, win_min, r.event_time_utc.replace(minute=(r.event_time_utc.minute // win_min) * win_min, second=0, microsecond=0))
+            for r in cleaned_batch
+            if r.device_type != "pump"
+            for win_min in (5, 30)
+        }
+        active_oor_buckets = {
+            (r.zone_id, r.event_time_utc.replace(second=0, microsecond=0))
+            for r in cleaned_batch
+            if r.device_type == "nutrient"
+        }
+
+        aggregates = compute_window_aggregates(retained, window_sizes_min=(5, 30), active_keys=active_agg_keys)
         alerts = evaluate_alerts(cleaned_batch, thresholds)
-        oor_rows = compute_out_of_range_minutes(retained, thresholds)
+        oor_rows = compute_out_of_range_minutes(retained, thresholds, active_buckets=active_oor_buckets)
 
         serving_sink.upsert_zone_aggregates(aggregates)
         serving_sink.upsert_alerts(alerts)

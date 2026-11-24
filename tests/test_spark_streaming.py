@@ -216,6 +216,36 @@ def test_window_aggregates_5m_and_30m_out_of_range_minutes_and_rolling_store() -
     assert by_min[t_win2].ec_out_of_range is False
 
 
+def test_crop_threshold_repository_refreshes_cache_after_ttl() -> None:
+    from src.spark.db import CropThresholdRepository
+    from src.spark.processor import CropThresholds
+
+    now_mono = [100.0]
+    calls = [0]
+
+    def fake_fetch() -> dict[str, CropThresholds]:
+        calls[0] += 1
+        ph_max = 6.5 if calls[0] == 1 else 6.8
+        return {
+            "BED-01": CropThresholds(
+                zone_id="BED-01", crop_code="LETTUCE",
+                ph_min=5.5, ph_max=ph_max, ec_min=1.2, ec_max=1.8,
+                water_temp_min=18.0, water_temp_max=24.0,
+                air_temp_min=18.0, air_temp_max=26.0,
+                humidity_min=55.0, humidity_max=75.0,
+            )
+        }
+
+    repo = CropThresholdRepository(ttl_seconds=30.0, fetcher=fake_fetch, clock=lambda: now_mono[0])
+    assert repo.get_thresholds()["BED-01"].ph_max == 6.5
+    now_mono[0] = 115.0
+    assert repo.get_thresholds()["BED-01"].ph_max == 6.5
+    assert calls[0] == 1
+    now_mono[0] = 135.0
+    assert repo.get_thresholds()["BED-01"].ph_max == 6.8
+    assert calls[0] == 2
+
+
 def test_docker_compose_adds_spark_streaming_within_ram_budget() -> None:
     import yaml
 
