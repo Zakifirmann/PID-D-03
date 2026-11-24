@@ -1,0 +1,33 @@
+# Environment & Secrets
+.env
+.env.*
+!.env.example
+
+# Python Virtual Environments & Cache
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+
+# Local Database Volumes & Data
+data/mysql/
+data/mongo/
+data/postgres/
+*.db
+*.sqlite
+*.sqlite3
+
+# Runtime Logs & Spark/Airflow Artifacts
+logs/
+*.log
+spark-warehouse/
+checkpoints/
+airflow/logs/
+
+# OS & Editor
+.DS_Store
+Thumbs.db
+.vscode/*
+!.vscode/settings.json

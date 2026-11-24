@@ -1,0 +1,47 @@
+#!/bin/bash
+set -euo pipefail
+
+AIRFLOW_DB_NAME="${AIRFLOW_DB_NAME:-airflow}"
+AIRFLOW_DB_USER="${AIRFLOW_DB_USER:-airflow}"
+AIRFLOW_DB_PASSWORD="${AIRFLOW_DB_PASSWORD:-changeme_airflow_db}"
+
+WAREHOUSE_DB="${WAREHOUSE_DB:-greenhouse_dw}"
+WAREHOUSE_USER="${WAREHOUSE_USER:-dw_user}"
+WAREHOUSE_PASSWORD="${WAREHOUSE_PASSWORD:-changeme_dw_pass}"
+
+psql -v ON_ERROR_STOP=1 --username "$POSTGRES_USER" --dbname "postgres" <<-EOSQL
+DO \$\$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '${AIRFLOW_DB_USER}') THEN
+        CREATE ROLE "${AIRFLOW_DB_USER}" LOGIN PASSWORD '${AIRFLOW_DB_PASSWORD}';
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '${WAREHOUSE_USER}') THEN
+        CREATE ROLE "${WAREHOUSE_USER}" LOGIN PASSWORD '${WAREHOUSE_PASSWORD}';
+    END IF;
+END
+\$\$;
+EOSQL
+
+if ! psql -tAc "SELECT 1 FROM pg_database WHERE datname='${AIRFLOW_DB_NAME}'" --username "$POSTGRES_USER" --dbname "postgres" | grep -q 1; then
+    psql -v ON_ERROR_STOP=1 --username "$POSTGRES_USER" --dbname "postgres" -c "CREATE DATABASE \"${AIRFLOW_DB_NAME}\" OWNER \"${AIRFLOW_DB_USER}\";"
+fi
+
+if ! psql -tAc "SELECT 1 FROM pg_database WHERE datname='${WAREHOUSE_DB}'" --username "$POSTGRES_USER" --dbname "postgres" | grep -q 1; then
+    psql -v ON_ERROR_STOP=1 --username "$POSTGRES_USER" --dbname "postgres" -c "CREATE DATABASE \"${WAREHOUSE_DB}\" OWNER \"${WAREHOUSE_USER}\";"
+fi
+
+psql -v ON_ERROR_STOP=1 --username "$POSTGRES_USER" --dbname "$AIRFLOW_DB_NAME" <<-EOSQL
+GRANT ALL PRIVILEGES ON DATABASE "${AIRFLOW_DB_NAME}" TO "${AIRFLOW_DB_USER}";
+GRANT ALL ON SCHEMA public TO "${AIRFLOW_DB_USER}";
+EOSQL
+
+psql -v ON_ERROR_STOP=1 --username "$POSTGRES_USER" --dbname "$WAREHOUSE_DB" -f /opt/init/warehouse_schema.sql
+
+psql -v ON_ERROR_STOP=1 --username "$POSTGRES_USER" --dbname "$WAREHOUSE_DB" <<-EOSQL
+GRANT ALL PRIVILEGES ON DATABASE "${WAREHOUSE_DB}" TO "${WAREHOUSE_USER}";
+GRANT ALL ON SCHEMA public TO "${WAREHOUSE_USER}";
+GRANT ALL PRIVILEGES ON ALL TABLES IN SCHEMA public TO "${WAREHOUSE_USER}";
+GRANT ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA public TO "${WAREHOUSE_USER}";
+ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON TABLES TO "${WAREHOUSE_USER}";
+ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON SEQUENCES TO "${WAREHOUSE_USER}";
+EOSQL

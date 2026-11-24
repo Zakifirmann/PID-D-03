@@ -1,0 +1,74 @@
+services:
+  mysql:
+    image: mysql:8.0
+    container_name: pid-mysql
+    restart: unless-stopped
+    mem_limit: 512m
+    command:
+      - --default-authentication-plugin=mysql_native_password
+      - --innodb-buffer-pool-size=128M
+      - --performance-schema=OFF
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_unicode_ci
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-changeme_mysql_root}
+      MYSQL_DATABASE: ${MYSQL_DATABASE:-greenhouse_master}
+      MYSQL_USER: ${MYSQL_USER:-pid_user}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:-changeme_mysql_user}
+    ports:
+      - "${MYSQL_PORT:-3306}:3306"
+    volumes:
+      - mysql_data:/var/lib/mysql
+      - ./src/sql/mysql/01_init_master.sql:/docker-entrypoint-initdb.d/01_init_master.sql:ro
+    networks:
+      - greenhouse_net
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h localhost -u root -p$$MYSQL_ROOT_PASSWORD --silent"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+
+  postgres:
+    image: postgres:15
+    container_name: pid-postgres
+    restart: unless-stopped
+    mem_limit: 512m
+    command:
+      - postgres
+      - -c
+      - shared_buffers=128MB
+      - -c
+      - max_connections=100
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-changeme_postgres}
+      POSTGRES_DB: postgres
+      AIRFLOW_DB_NAME: ${AIRFLOW_DB_NAME:-airflow}
+      AIRFLOW_DB_USER: ${AIRFLOW_DB_USER:-airflow}
+      AIRFLOW_DB_PASSWORD: ${AIRFLOW_DB_PASSWORD:-changeme_airflow_db}
+      WAREHOUSE_DB: ${WAREHOUSE_DB:-greenhouse_dw}
+      WAREHOUSE_USER: ${WAREHOUSE_USER:-dw_user}
+      WAREHOUSE_PASSWORD: ${WAREHOUSE_PASSWORD:-changeme_dw_pass}
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./src/sql/postgres/01_init_databases.sh:/docker-entrypoint-initdb.d/01_init_databases.sh:ro
+      - ./src/sql/postgres/warehouse_schema.sql:/opt/init/warehouse_schema.sql:ro
+    networks:
+      - greenhouse_net
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER:-postgres} -d $${WAREHOUSE_DB:-greenhouse_dw}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+
+networks:
+  greenhouse_net:
+    driver: bridge
+
+volumes:
+  mysql_data:
+  postgres_data:
