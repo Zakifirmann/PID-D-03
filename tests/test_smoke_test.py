@@ -169,19 +169,14 @@ def test_verify_recommendation_traceability_and_cooldown_detects_valid_and_viola
 
 
 def test_verify_dq_audit_reconciliation_handles_multi_run_history_and_both_sources() -> None:
+    from src.etl.models import DIRTY_TYPES
     from src.testing.smoke_test import verify_dq_audit_reconciliation
 
     t_old = datetime(2026, 11, 24, 13, 0, 0, tzinfo=timezone.utc)
     t_new = datetime(2026, 11, 24, 14, 0, 0, tzinfo=timezone.utc)
-    dirty_types = (
-        "duplicate_message",
-        "inconsistent_timestamp",
-        "null_value",
-        "out_of_range",
-    )
     rows = []
     # Older partial/imperfect run should be superseded by latest audited_at per (source, dirty_type)
-    for dt in dirty_types:
+    for dt in DIRTY_TYPES:
         rows.append(("backfill", dt, 100, 95, 95.0, t_old))
         rows.append(("backfill", dt, 2000, 2000, 100.0, t_new))
         rows.append(("live", dt, 10, 10, 100.0, t_new))
@@ -192,23 +187,29 @@ def test_verify_dq_audit_reconciliation_handles_multi_run_history_and_both_sourc
     # Mismatch on latest backfill fails
     bad_backfill = [
         ("backfill", dt, 2000, 1999 if dt == "null_value" else 2000, 99.95 if dt == "null_value" else 100.0, t_new)
-        for dt in dirty_types
-    ] + [("live", dt, 10, 10, 100.0, t_new) for dt in dirty_types]
+        for dt in DIRTY_TYPES
+    ] + [("live", dt, 10, 10, 100.0, t_new) for dt in DIRTY_TYPES]
     ok_bf, _ = verify_dq_audit_reconciliation(bad_backfill)
     assert ok_bf is False
 
-    # Missing live type or zero total live detected fails
+    # Missing live type, zero total live, or zero detected for an injected live type fails
     missing_live = [
-        ("backfill", dt, 2000, 2000, 100.0, t_new) for dt in dirty_types
-    ] + [("live", dt, 10, 10, 100.0, t_new) for dt in dirty_types[:-1]]
+        ("backfill", dt, 2000, 2000, 100.0, t_new) for dt in DIRTY_TYPES
+    ] + [("live", dt, 10, 10, 100.0, t_new) for dt in DIRTY_TYPES[:-1]]
     ok_missing, _ = verify_dq_audit_reconciliation(missing_live)
     assert ok_missing is False
 
     zero_live = [
-        ("backfill", dt, 2000, 2000, 100.0, t_new) for dt in dirty_types
-    ] + [("live", dt, 0, 0, 0.0, t_new) for dt in dirty_types]
+        ("backfill", dt, 2000, 2000, 100.0, t_new) for dt in DIRTY_TYPES
+    ] + [("live", dt, 0, 0, 0.0, t_new) for dt in DIRTY_TYPES]
     ok_zero, _ = verify_dq_audit_reconciliation(zero_live)
     assert ok_zero is False
+
+    zero_one_live_type = [
+        ("backfill", dt, 2000, 2000, 100.0, t_new) for dt in DIRTY_TYPES
+    ] + [("live", dt, 10, 0 if dt == "null_value" else 10, 0.0 if dt == "null_value" else 100.0, t_new) for dt in DIRTY_TYPES]
+    ok_one_zero, _ = verify_dq_audit_reconciliation(zero_one_live_type)
+    assert ok_one_zero is False
 
 
 def test_docker_compose_full_stack_adheres_to_adr0001_and_grafana_memory_tuning() -> None:

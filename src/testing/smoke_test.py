@@ -70,6 +70,16 @@ _UNIT_TO_MIB: Dict[str, float] = {
 
 
 @dataclass(frozen=True)
+class ContainerState:
+    """Observed Docker runtime state and health status for a single container."""
+
+    status: str
+    health: str
+    oom_killed: bool
+    exit_code: int
+
+
+@dataclass(frozen=True)
 class ContainerMemStat:
     """Observed Docker container memory usage, limit, OOM flag, and status."""
 
@@ -148,7 +158,7 @@ def evaluate_ram_budget(
 
 def verify_recommendation_traceability_and_cooldown(
     rec_rows: Sequence[Sequence[Any]],
-    cooldown_rows: Optional[Sequence[Sequence[Any]]] = None,
+    cooldown_rows: Sequence[Sequence[Any]],
 ) -> Tuple[bool, str]:
     """Verify all 14 traceability columns and Cooldown enforcement on emitted recommendations."""
     if not rec_rows:
@@ -185,16 +195,15 @@ def verify_recommendation_traceability_and_cooldown(
             prev_cd = cd_until_utc
         max_cd_by_key[key] = max(item[1] for item in events)
 
-    if cooldown_rows is not None:
-        stored_cd: Dict[Tuple[str, str], Any] = {
-            (str(r[0]), str(r[1])): normalize_utc(r[2])
-            for r in cooldown_rows
-            if len(r) >= 3 and r[2] is not None
-        }
-        for key, expected_until in max_cd_by_key.items():
-            actual_until = stored_cd.get(key)
-            if actual_until is None or actual_until < expected_until:
-                return False, f"rt_recommendation_cooldown missing/stale for {key}"
+    stored_cd: Dict[Tuple[str, str], Any] = {
+        (str(r[0]), str(r[1])): normalize_utc(r[2])
+        for r in cooldown_rows
+        if len(r) >= 3 and r[2] is not None
+    }
+    for key, expected_until in max_cd_by_key.items():
+        actual_until = stored_cd.get(key)
+        if actual_until is None or actual_until < expected_until:
+            return False, f"rt_recommendation_cooldown missing/stale for {key}"
 
     return True, f"{len(rec_rows)} traceable recommendations across {len(by_key)} (Zone, type) keys"
 
@@ -222,8 +231,14 @@ def verify_dq_audit_reconciliation(
         if inj <= 0 or inj != det or rate != 100.0:
             return False, f"backfill audit mismatch for {dtype}: {det}/{inj} ({rate}%)"
 
-    live_inj = sum(latest[("live", dt)][0] for dt in DIRTY_TYPES)
-    live_det = sum(latest[("live", dt)][1] for dt in DIRTY_TYPES)
+    live_inj = 0
+    live_det = 0
+    for dtype in DIRTY_TYPES:
+        inj, det, _, _ = latest[("live", dtype)]
+        if inj > 0 and det <= 0:
+            return False, f"live audit detected 0 defects for {dtype} despite injected={inj}"
+        live_inj += inj
+        live_det += det
     if live_inj <= 0 or live_det <= 0:
         return False, f"live audit totals must be positive: injected={live_inj}, detected={live_det}"
 
@@ -251,21 +266,22 @@ def _run_cmd(args: Sequence[str], timeout: int = 20) -> str:
     return proc.stdout
 
 
-def _inspect_containers() -> Dict[str, Tuple[str, str, bool, int]]:
+def _inspect_containers() -> Dict[str, ContainerState]:
     fmt = "{{.Name}}\t{{.State.Status}}\t{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}\t{{.State.OOMKilled}}\t{{.State.ExitCode}}"
     names = list(STEADY_CONTAINERS) + ["pid-init-backfill"]
     out = _run_cmd(["docker", "inspect", "--format", fmt, *names])
-    info: Dict[str, Tuple[str, str, bool, int]] = {}
+    info: Dict[str, ContainerState] = {}
     for line in out.splitlines():
         parts = line.strip().split("\t")
         if len(parts) != 5:
             continue
         name = parts[0].lstrip("/")
-        status = parts[1]
-        health = parts[2]
-        oom = parts[3].lower() == "true"
-        exit_code = int(parts[4])
-        info[name] = (status, health, oom, exit_code)
+        info[name] = ContainerState(
+            status=parts[1],
+            health=parts[2],
+            oom_killed=parts[3].lower() == "true",
+            exit_code=int(parts[4]),
+        )
     return info
 
 
@@ -290,14 +306,14 @@ def collect_docker_ram_audit(max_total_gib: float = 5.0) -> RamAuditReport:
             continue
         name, mem_pair = parts[0].strip(), parts[1].strip()
         usage_str, _, limit_str = mem_pair.partition("/")
-        state_status, _, oom_killed, _ = inspected.get(name, ("unknown", "none", False, 0))
+        state = inspected.get(name, ContainerState("unknown", "none", False, 0))
         items.append(
             ContainerMemStat(
                 name=name,
                 mem_mib=parse_mem_to_mib(usage_str),
                 limit_mib=parse_mem_to_mib(limit_str) if limit_str else 0.0,
-                oom_killed=oom_killed,
-                status=state_status,
+                oom_killed=state.oom_killed,
+                status=state.status,
             )
         )
     return evaluate_ram_budget(items, max_total_gib=max_total_gib)
@@ -370,24 +386,26 @@ def _connect_mongo(env: Dict[str, str]) -> MongoClient:
 def _check_containers_ready() -> Tuple[bool, str]:
     info = _inspect_containers()
     for name in STEADY_CONTAINERS:
-        if name not in info:
+        state = info.get(name)
+        if state is None:
             return False, f"missing container {name}"
-        status, health, oom, _ = info[name]
-        if oom:
+        if state.oom_killed:
             return False, f"{name} reported OOMKilled=true"
-        if status != "running":
-            return False, f"{name} status={status}"
-        if name in HEALTHY_CONTAINERS and health != "healthy":
-            return False, f"{name} health={health}"
+        if state.status != "running":
+            return False, f"{name} status={state.status}"
+        if name in HEALTHY_CONTAINERS and state.health != "healthy":
+            return False, f"{name} health={state.health}"
 
     backfill = info.get("pid-init-backfill")
     if backfill is None:
         return False, "missing pid-init-backfill"
-    bf_status, _, bf_oom, bf_exit = backfill
-    if bf_oom or bf_status != "exited" or bf_exit != 0:
-        return False, f"pid-init-backfill status={bf_status} exit={bf_exit} oom={bf_oom}"
+    if backfill.oom_killed or backfill.status != "exited" or backfill.exit_code != 0:
+        return (
+            False,
+            f"pid-init-backfill status={backfill.status} exit={backfill.exit_code} oom={backfill.oom_killed}",
+        )
 
-    return True, f"11 steady containers active/healthy + pid-init-backfill exited 0"
+    return True, "11 steady containers active/healthy + pid-init-backfill exited 0"
 
 
 def _check_mongodb_live_and_backfill(env: Dict[str, str]) -> Tuple[bool, str]:
@@ -601,32 +619,32 @@ def _check_grafana(env: Dict[str, str]) -> Tuple[bool, str]:
     password = env.get("GRAFANA_ADMIN_PASSWORD", "changeme_grafana")
     base = f"http://127.0.0.1:{port}"
 
-    h_status, h_body = _http_json(f"{base}/api/health")
-    if h_status != 200 or not isinstance(h_body, dict) or h_body.get("database") != "ok":
-        return False, f"Grafana /api/health invalid: {h_body}"
+    health_status, health_body = _http_json(f"{base}/api/health")
+    if health_status != 200 or not isinstance(health_body, dict) or health_body.get("database") != "ok":
+        return False, f"Grafana /api/health invalid: {health_body}"
 
-    ds_status, ds_body = _http_json(
+    datasource_status, datasource_body = _http_json(
         f"{base}/api/datasources/uid/greenhouse-dw-postgres", username=user, password=password
     )
-    if ds_status != 200 or not isinstance(ds_body, dict):
+    if datasource_status != 200 or not isinstance(datasource_body, dict):
         return False, "Grafana datasource greenhouse-dw-postgres missing"
 
-    s_status, s_body = _http_json(
+    search_status, search_body = _http_json(
         f"{base}/api/search?type=dash-db", username=user, password=password
     )
-    if s_status != 200 or not isinstance(s_body, list):
+    if search_status != 200 or not isinstance(search_body, list):
         return False, "Grafana dashboard search failed"
-    uids = {item.get("uid") for item in s_body if isinstance(item, dict)}
+    uids = {item.get("uid") for item in search_body if isinstance(item, dict)}
     expected_uids = ("greenhouse-realtime-monitor", "greenhouse-historical-analytics")
     if not set(expected_uids).issubset(uids):
         return False, f"Missing provisioned dashboards: {set(expected_uids) - uids}"
 
     for uid in expected_uids:
-        d_status, d_body = _http_json(
+        dash_status, dash_body = _http_json(
             f"{base}/api/dashboards/uid/{uid}", username=user, password=password
         )
-        if d_status != 200 or not isinstance(d_body, dict) or d_body.get("dashboard", {}).get("uid") != uid:
-            return False, f"Grafana /api/dashboards/uid/{uid} invalid (HTTP {d_status})"
+        if dash_status != 200 or not isinstance(dash_body, dict) or dash_body.get("dashboard", {}).get("uid") != uid:
+            return False, f"Grafana /api/dashboards/uid/{uid} invalid (HTTP {dash_status})"
 
     panel_queries = 0
     for json_name in (
@@ -646,16 +664,16 @@ def _check_grafana(env: Dict[str, str]) -> Tuple[bool, str]:
                 for t in panel.get("targets", [])
                 if t.get("rawSql")
             ]
-            q_status, q_body = _http_json(
+            query_status, query_body = _http_json(
                 f"{base}/api/ds/query",
                 username=user,
                 password=password,
                 method="POST",
                 body={"from": "now-7d", "to": "now", "queries": queries},
             )
-            if q_status != 200 or not isinstance(q_body, dict):
-                return False, f"Grafana /api/ds/query HTTP {q_status} on {panel.get('title')}"
-            for ref_id, res in q_body.get("results", {}).items():
+            if query_status != 200 or not isinstance(query_body, dict):
+                return False, f"Grafana /api/ds/query HTTP {query_status} on {panel.get('title')}"
+            for ref_id, res in query_body.get("results", {}).items():
                 if "error" in res or not res.get("frames"):
                     return False, f"Grafana panel error on {panel.get('title')} ({ref_id}): {res}"
             panel_queries += len(queries)
