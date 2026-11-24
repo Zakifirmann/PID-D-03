@@ -141,13 +141,18 @@ class PostgresServingSink:
         self._conn = _retry_until_ready(f"PostgreSQL {self._host}:{self._port}/{self._dbname}", _connect)
         return self._conn
 
-    def _execute_upsert(self, sql: str, values: List[tuple]) -> None:
+    def _execute_upsert(
+        self,
+        sql: str,
+        values: List[tuple],
+        template: Optional[str] = None,
+    ) -> None:
         if not values:
             return
         conn = self._ensure_connection()
         try:
             with conn.cursor() as cur:
-                execute_values(cur, sql, values, page_size=200)
+                execute_values(cur, sql, values, template=template, page_size=200)
             conn.commit()
         except Exception:
             conn.rollback()
@@ -188,23 +193,11 @@ class PostgresServingSink:
             )
             for a in aggregates
         ]
-        # Append NOW() via SQL template per row
-        sql_with_now = sql.replace(
-            ") VALUES %s",
-            ") VALUES %s",
+        self._execute_upsert(
+            sql,
+            values,
+            template="(%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, NOW())",
         )
-        template = "(%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, NOW())"
-        conn = self._ensure_connection()
-        if not values:
-            return
-        try:
-            with conn.cursor() as cur:
-                execute_values(cur, sql_with_now, values, template=template, page_size=200)
-            conn.commit()
-        except Exception:
-            conn.rollback()
-            self._conn = None
-            raise
 
     def upsert_alerts(self, alerts: List[AlertEvent]) -> None:
         sql = """
@@ -237,8 +230,6 @@ class PostgresServingSink:
         self._execute_upsert(sql, values)
 
     def upsert_out_of_range_minutes(self, rows: List[OutOfRangeMinute]) -> None:
-        if not rows:
-            return
         sql = """
             INSERT INTO rt_out_of_range_minutes (
                 zone_id, bucket_minute, ph_out_of_range, ec_out_of_range, updated_at
@@ -252,21 +243,7 @@ class PostgresServingSink:
             (r.zone_id, r.bucket_minute, r.ph_out_of_range, r.ec_out_of_range)
             for r in rows
         ]
-        conn = self._ensure_connection()
-        try:
-            with conn.cursor() as cur:
-                execute_values(
-                    cur,
-                    sql,
-                    values,
-                    template="(%s, %s, %s, %s, NOW())",
-                    page_size=200,
-                )
-            conn.commit()
-        except Exception:
-            conn.rollback()
-            self._conn = None
-            raise
+        self._execute_upsert(sql, values, template="(%s, %s, %s, %s, NOW())")
 
     def close(self) -> None:
         if self._conn is not None and self._conn.closed == 0:
