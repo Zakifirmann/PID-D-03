@@ -187,6 +187,39 @@ def test_linear_airflow_task_callables_stage_load_and_stay_idempotent(tmp_path) 
         counts_run2 = _counts()
         assert counts_run1 == counts_run2
         assert counts_run1["dq_audit_summary"] == 8
+
+        # Transient failure in task_load_star_schema_facts must preserve staging_path for Airflow retry
+        import pytest
+
+        etl_meta_3 = task_run_pandas_etl_and_dq_audit(
+            run_key="retry_preserve_test",
+            staging_dir=tmp_path,
+            raw_by_source=raw_by_source,
+            manifest_by_source=manifest_by_source,
+            loader=loader,
+        )
+        retry_staging = Path(etl_meta_3["staging_path"])
+
+        class _FailingLoader:
+            def sync_master_dimensions(self, _catalog):
+                raise RuntimeError("transient warehouse failure")
+
+        with pytest.raises(RuntimeError, match="transient warehouse failure"):
+            task_load_star_schema_facts(
+                staging_path=str(retry_staging),
+                cooldown_minutes=15,
+                catalog=catalog,
+                loader=_FailingLoader(),
+            )
+        assert retry_staging.exists(), "Staging file must survive failed attempt for retry"
+        task_load_star_schema_facts(
+            staging_path=str(retry_staging),
+            cooldown_minutes=15,
+            catalog=catalog,
+            loader=loader,
+        )
+        assert not retry_staging.exists()
+        assert _counts() == counts_run1
     finally:
         conn.rollback()
         try:

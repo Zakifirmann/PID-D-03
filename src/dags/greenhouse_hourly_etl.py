@@ -9,6 +9,7 @@ from airflow import DAG
 from airflow.operators.python import PythonOperator
 
 from src.etl.pipeline import (
+    StagedEtlMeta,
     task_load_star_schema_facts,
     task_run_pandas_etl_and_dq_audit,
     task_sync_master_dimensions,
@@ -19,17 +20,17 @@ def _sync_master_dimensions_callable(**_context: Any) -> Dict[str, int]:
     return task_sync_master_dimensions()
 
 
-def _run_pandas_etl_and_dq_audit_callable(**context: Any) -> Dict[str, Any]:
+def _run_pandas_etl_and_dq_audit_callable(**context: Any) -> StagedEtlMeta:
     run_id = str(context.get("run_id") or "manual")
     return task_run_pandas_etl_and_dq_audit(run_key=run_id)
 
 
 def _load_star_schema_facts_callable(**context: Any) -> Dict[str, int]:
     ti = context["ti"]
-    etl_meta = ti.xcom_pull(task_ids="run_pandas_etl_and_dq_audit")
-    if not isinstance(etl_meta, dict) or "staging_path" not in etl_meta:
-        raise ValueError(f"Missing staging_path from run_pandas_etl_and_dq_audit: {etl_meta!r}")
-    return task_load_star_schema_facts(staging_path=str(etl_meta["staging_path"]))
+    staging_meta = ti.xcom_pull(task_ids="run_pandas_etl_and_dq_audit")
+    if not isinstance(staging_meta, dict) or "staging_path" not in staging_meta:
+        raise ValueError(f"Missing staging_path from run_pandas_etl_and_dq_audit: {staging_meta!r}")
+    return task_load_star_schema_facts(staging_path=str(staging_meta["staging_path"]))
 
 
 with DAG(

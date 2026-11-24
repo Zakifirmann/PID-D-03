@@ -7,7 +7,7 @@ from datetime import datetime, timezone
 import os
 from pathlib import Path
 import re
-from typing import Any, Dict, Iterator, List, Optional, Sequence, Tuple
+from typing import Any, Dict, Iterator, List, Optional, Sequence, Tuple, TypedDict
 
 import pandas as pd
 
@@ -16,6 +16,15 @@ from src.etl.models import DimensionKeys, DqAuditRow, EtlRunSummary, MasterCatal
 from src.etl.sources import extract_mongo_raw_by_source, load_master_catalog_from_mysql
 from src.etl.transform import build_star_schema_bundle
 from src.etl.warehouse import WarehouseLoader
+
+
+class StagedEtlMeta(TypedDict):
+    """XCom-serializable metadata returned by task_run_pandas_etl_and_dq_audit."""
+
+    staging_path: str
+    cleaned_rows_by_source: Dict[str, int]
+    quarantined_rows_by_source: Dict[str, int]
+    dq_audit_rows: int
 
 
 @contextmanager
@@ -33,6 +42,7 @@ def _managed_loader(loader: Optional[WarehouseLoader]) -> Iterator[WarehouseLoad
 def _clean_and_audit_sources(
     raw_by_source: Dict[str, List[Dict[str, Any]]],
     manifest_by_source: Dict[str, List[Dict[str, Any]]],
+    release_inputs: bool = False,
 ) -> Tuple[pd.DataFrame, List[DqAuditRow], Dict[str, int], Dict[str, int]]:
     cleaned_frames: List[pd.DataFrame] = []
     cleaned_rows_by_source: Dict[str, int] = {}
@@ -42,8 +52,12 @@ def _clean_and_audit_sources(
 
     ordered_sources = sorted(set(raw_by_source.keys()) | set(manifest_by_source.keys()))
     for source in ordered_sources:
-        raw_docs = raw_by_source.get(source, [])
-        manifest_docs = manifest_by_source.get(source, [])
+        raw_docs = raw_by_source.pop(source, []) if release_inputs else raw_by_source.get(source, [])
+        manifest_docs = (
+            manifest_by_source.pop(source, [])
+            if release_inputs
+            else manifest_by_source.get(source, [])
+        )
         cleaned_df, detected, quarantined = clean_raw_readings(raw_docs, source=source)
         cleaned_rows_by_source[source] = len(cleaned_df)
         quarantined_rows_by_source[source] = quarantined
@@ -111,8 +125,9 @@ def task_run_pandas_etl_and_dq_audit(
     raw_by_source: Optional[Dict[str, List[Dict[str, Any]]]] = None,
     manifest_by_source: Optional[Dict[str, List[Dict[str, Any]]]] = None,
     loader: Optional[WarehouseLoader] = None,
-) -> Dict[str, Any]:
+) -> StagedEtlMeta:
     """Task 2: Clean raw MongoDB readings per source, write dq_audit_summary, stage DataFrame."""
+    release_inputs = raw_by_source is None and manifest_by_source is None
     if raw_by_source is None or manifest_by_source is None:
         extracted_raw, extracted_manifest = extract_mongo_raw_by_source(sources=sources)
         raw_map = raw_by_source if raw_by_source is not None else extracted_raw
@@ -122,7 +137,7 @@ def task_run_pandas_etl_and_dq_audit(
         manifest_map = manifest_by_source
 
     combined_df, audit_rows, cleaned_by_source, quarantined_by_source = _clean_and_audit_sources(
-        raw_map, manifest_map
+        raw_map, manifest_map, release_inputs=release_inputs
     )
 
     with _managed_loader(loader) as active_loader:
@@ -152,24 +167,24 @@ def task_load_star_schema_facts(
 ) -> Dict[str, int]:
     """Task 3: Evaluate shared rules and load Star Schema facts idempotently from staged data."""
     staged_file = Path(staging_path)
-    try:
-        combined_df = pd.read_pickle(staged_file)
-        resolved_catalog = catalog if catalog is not None else load_master_catalog_from_mysql()
-        resolved_cooldown = (
-            cooldown_minutes
-            if cooldown_minutes is not None
-            else int(os.getenv("COOLDOWN_MINUTES", "15"))
-        )
-        bundle = build_star_schema_bundle(
-            combined_df,
-            catalog=resolved_catalog,
-            cooldown_minutes=resolved_cooldown,
-        )
-        with _managed_loader(loader) as active_loader:
-            dim_keys = active_loader.sync_master_dimensions(resolved_catalog)
-            return _load_bundle_to_warehouse(bundle, resolved_catalog, dim_keys, active_loader)
-    finally:
-        staged_file.unlink(missing_ok=True)
+    combined_df = pd.read_pickle(staged_file)
+    resolved_catalog = catalog if catalog is not None else load_master_catalog_from_mysql()
+    resolved_cooldown = (
+        cooldown_minutes
+        if cooldown_minutes is not None
+        else int(os.getenv("COOLDOWN_MINUTES", "15"))
+    )
+    bundle = build_star_schema_bundle(
+        combined_df,
+        catalog=resolved_catalog,
+        cooldown_minutes=resolved_cooldown,
+    )
+    with _managed_loader(loader) as active_loader:
+        dim_keys = active_loader.sync_master_dimensions(resolved_catalog)
+        counts = _load_bundle_to_warehouse(bundle, resolved_catalog, dim_keys, active_loader)
+    # Remove staged file only after warehouse commit succeeds so Airflow task retries still find it.
+    staged_file.unlink(missing_ok=True)
+    return counts
 
 
 def run_etl_pipeline(
