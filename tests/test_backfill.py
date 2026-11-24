@@ -258,6 +258,87 @@ def test_backfill_is_idempotent_and_recovers_from_partial_run() -> None:
     assert partial_readings.count_documents({"source": "backfill"}) == recovered.readings_written
     assert recovered.readings_written >= 28_800
 
+    # Partial manifest + empty backfill readings also cleans stale backfill manifest while keeping live manifest
+    orphan_readings = _FakeCollection()
+    orphan_manifest = _FakeCollection()
+    orphan_manifest.insert_many(
+        [
+            {"source": "live", "dirty_type": "null_value", "injected_count": 2},
+            {"source": "backfill", "dirty_type": "null_value", "injected_count": 999},
+        ]
+    )
+    clean_retry = execute_backfill(
+        orphan_readings,
+        orphan_manifest,
+        days=1,
+        dirty_rate=0.05,
+        end_utc=end_utc,
+        seed=7,
+        chunk_ticks=360,
+    )
+    assert clean_retry.skipped is False
+    assert orphan_manifest.count_documents({"source": "live"}) == 1
+    assert orphan_manifest.count_documents({"source": "backfill"}) == clean_retry.manifest_entries_written
+
+    # Zero dirty_rate backfill must also remain idempotent on second execution
+    zero_readings = _FakeCollection()
+    zero_manifest = _FakeCollection()
+    z1 = execute_backfill(zero_readings, zero_manifest, days=1, dirty_rate=0.0, end_utc=end_utc)
+    z2 = execute_backfill(zero_readings, zero_manifest, days=1, dirty_rate=0.0, end_utc=end_utc)
+    assert z1.skipped is False and z1.manifest_entries_written == 0
+    assert z2.skipped is True
+
+    # Invalid inputs raise before modifying existing collections
+    import pytest
+
+    for bad_kwargs in (
+        {"days": 0},
+        {"dirty_rate": 1.5},
+        {"devices": ()},
+    ):
+        with pytest.raises(ValueError):
+            execute_backfill(readings_coll, manifest_coll, end_utc=end_utc, **bad_kwargs)
+    assert len(readings_coll.docs) == count_after_first
+
+
+def test_load_catalog_from_mysql_retries_transient_errors_and_fails_fast_on_empty(monkeypatch) -> None:
+    import pymysql
+    import pytest
+    from src.simulator.backfill import load_catalog_from_mysql
+    from src.simulator.catalog import DEFAULT_DEVICES, DEFAULT_ZONES
+
+    calls = {"n": 0}
+
+    def _flaky_fetch(host, port, user, password, database, drift_map):
+        calls["n"] += 1
+        if calls["n"] < 2:
+            raise pymysql.MySQLError("transient startup failure")
+        # Verify explicit empty dict drift_map is respected (not overridden by defaults)
+        zones = tuple(
+            type(z)(z.zone_id, z.zone_name, z.crop, drift_map.get(z.zone_id, 1.0))
+            for z in DEFAULT_ZONES
+        )
+        return zones, DEFAULT_DEVICES
+
+    monkeypatch.setattr("src.simulator.backfill._fetch_catalog_once", _flaky_fetch)
+    monkeypatch.setattr("time.sleep", lambda _secs: None)
+
+    zones, devices = load_catalog_from_mysql(drift_by_zone={}, max_attempts=3)
+    assert calls["n"] == 2
+    assert all(z.drift_intensity == 1.0 for z in zones)
+    assert len(devices) == 20
+
+    empty_calls = {"n": 0}
+
+    def _empty_catalog(*_args):
+        empty_calls["n"] += 1
+        raise RuntimeError("MySQL master catalog returned empty Zones or Devices")
+
+    monkeypatch.setattr("src.simulator.backfill._fetch_catalog_once", _empty_catalog)
+    with pytest.raises(RuntimeError, match="empty Zones or Devices"):
+        load_catalog_from_mysql(max_attempts=5)
+    assert empty_calls["n"] == 1
+
 
 def test_mysql_catalog_loader_and_compose_init_backfill_contract(monkeypatch) -> None:
     import yaml

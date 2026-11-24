@@ -4,38 +4,9 @@ from __future__ import annotations
 
 import os
 import time
-from typing import Any
-
-from pymongo import MongoClient
 
 from src.simulator.backfill import execute_backfill, load_catalog_from_mysql
-
-
-def _connect_mongo() -> tuple[MongoClient, Any]:
-    host = os.getenv("MONGO_HOST", "mongodb")
-    port = int(os.getenv("MONGO_PORT", "27017"))
-    user = os.getenv("MONGO_INITDB_ROOT_USERNAME", "root")
-    password = os.getenv("MONGO_INITDB_ROOT_PASSWORD", "changeme_mongo")
-    db_name = os.getenv("MONGO_DB", "greenhouse_raw")
-
-    delay = 1.0
-    while True:
-        client = MongoClient(
-            host=host,
-            port=port,
-            username=user,
-            password=password,
-            authSource="admin",
-            serverSelectionTimeoutMS=3000,
-        )
-        try:
-            client.admin.command("ping")
-            return client, client[db_name]
-        except Exception as exc:
-            client.close()
-            print(f"Waiting for MongoDB backfill target {host}:{port} ({exc})", flush=True)
-            time.sleep(delay)
-            delay = min(delay * 2.0, 5.0)
+from src.simulator.mongo_sink import connect_mongo_from_env, ensure_manifest_indexes
 
 
 def main() -> None:
@@ -48,13 +19,13 @@ def main() -> None:
     manifest_coll_name = os.getenv("MONGO_COLLECTION_MANIFEST", "dirty_injection_manifest")
 
     zones, devices = load_catalog_from_mysql()
-    mongo_client, db = _connect_mongo()
+    mongo_client, db = connect_mongo_from_env()
     try:
         readings_coll = db[readings_coll_name]
         manifest_coll = db[manifest_coll_name]
         readings_coll.create_index([("zone_id", 1), ("ingested_at", -1)])
         readings_coll.create_index([("source", 1), ("ingested_at", -1)])
-        manifest_coll.create_index([("source", 1), ("window_start", -1)])
+        ensure_manifest_indexes(manifest_coll)
 
         summary = execute_backfill(
             readings_coll,
