@@ -345,6 +345,38 @@ services:
     networks:
       - greenhouse_net
 
+  grafana:
+    image: grafana/grafana:10.4.2
+    container_name: pid-grafana
+    restart: unless-stopped
+    mem_limit: 256m
+    ports:
+      - "${GRAFANA_PORT:-3000}:3000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-changeme_grafana}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /etc/grafana/provisioning/dashboards/json/greenhouse-realtime-monitor.json
+      WAREHOUSE_HOST: ${WAREHOUSE_HOST:-postgres}
+      WAREHOUSE_PORT: ${WAREHOUSE_PORT:-5432}
+      WAREHOUSE_DB: ${WAREHOUSE_DB:-greenhouse_dw}
+      WAREHOUSE_USER: ${WAREHOUSE_USER:-dw_user}
+      WAREHOUSE_PASSWORD: ${WAREHOUSE_PASSWORD:-changeme_dw_pass}
+    volumes:
+      - grafana_data:/var/lib/grafana
+      - ./src/dashboard/grafana/provisioning:/etc/grafana/provisioning:ro
+    healthcheck:
+      test: ["CMD-SHELL", "curl --fail --silent http://localhost:3000/api/health >/dev/null"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 15s
+    networks:
+      - greenhouse_net
+
 networks:
   greenhouse_net:
     driver: bridge
@@ -355,3 +387,4 @@ volumes:
   kafka_data:
   mongo_data:
   spark_checkpoints:
+  grafana_data:
