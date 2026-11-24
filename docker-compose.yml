@@ -217,6 +217,41 @@ services:
     networks:
       - greenhouse_net
 
+  spark-streaming:
+    build:
+      context: .
+      dockerfile: src/spark/Dockerfile
+    container_name: pid-spark-streaming
+    restart: unless-stopped
+    mem_limit: 1280m
+    depends_on:
+      kafka:
+        condition: service_healthy
+      mysql:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+    environment:
+      KAFKA_BOOTSTRAP_SERVERS: ${KAFKA_BOOTSTRAP_SERVERS:-kafka:29092}
+      KAFKA_TOPIC_RAW: ${KAFKA_TOPIC_RAW:-greenhouse.telemetry.raw}
+      KAFKA_TOPIC_RECOMMENDATIONS: ${KAFKA_TOPIC_RECOMMENDATIONS:-greenhouse.recommendations}
+      MYSQL_HOST: ${MYSQL_HOST:-mysql}
+      MYSQL_PORT: ${MYSQL_PORT:-3306}
+      MYSQL_DATABASE: ${MYSQL_DATABASE:-greenhouse_master}
+      MYSQL_USER: ${MYSQL_USER:-pid_user}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:-changeme_mysql_user}
+      WAREHOUSE_HOST: ${WAREHOUSE_HOST:-postgres}
+      WAREHOUSE_PORT: ${WAREHOUSE_PORT:-5432}
+      WAREHOUSE_DB: ${WAREHOUSE_DB:-greenhouse_dw}
+      WAREHOUSE_USER: ${WAREHOUSE_USER:-dw_user}
+      WAREHOUSE_PASSWORD: ${WAREHOUSE_PASSWORD:-changeme_dw_pass}
+      SPARK_CHECKPOINT_DIR: /app/checkpoints/telemetry
+      SPARK_TRIGGER_SECONDS: "10"
+    volumes:
+      - spark_checkpoints:/app/checkpoints
+    networks:
+      - greenhouse_net
+
 networks:
   greenhouse_net:
     driver: bridge
@@ -226,3 +261,4 @@ volumes:
   postgres_data:
   kafka_data:
   mongo_data:
+  spark_checkpoints:
