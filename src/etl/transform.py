@@ -8,7 +8,13 @@ from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
 import pandas as pd
 
-from src.etl.models import HourlyZoneFact, MasterCatalog, StarSchemaBundle
+from src.etl.models import (
+    DimTimeRow,
+    HourlyZoneFact,
+    MasterCatalog,
+    StarSchemaBundle,
+    time_key_from_utc,
+)
 from src.spark.dosing_rules import (
     DosingRecommendation,
     InMemoryCooldownStore,
@@ -23,9 +29,6 @@ from src.spark.processor import (
     evaluate_alerts,
 )
 
-_NUTRIENT_METRICS = ("ph", "ec_ms_cm", "water_temp_c")
-_CLIMATE_METRICS = ("air_temp_c", "humidity_pct", "light_lux")
-
 
 def _to_utc_datetime(value: Any) -> datetime:
     if isinstance(value, pd.Timestamp):
@@ -35,11 +38,6 @@ def _to_utc_datetime(value: Any) -> datetime:
     else:
         raise TypeError(f"Expected datetime/Timestamp, got {type(value)!r}")
     return normalize_utc(dt)
-
-
-def _time_key_from_utc(ts_utc: datetime) -> int:
-    ts = normalize_utc(ts_utc)
-    return ts.year * 1_000_000 + ts.month * 10_000 + ts.day * 100 + ts.hour
 
 
 def _opt_round(value: Any, digits: int) -> Optional[float]:
@@ -176,29 +174,29 @@ def evaluate_historical_dosing_recommendations(
     return recommendations
 
 
-def build_dim_time_rows(timestamps_utc: Iterable[datetime]) -> List[Dict[str, Any]]:
-    """Build sorted hourly dim_time records from arbitrary UTC timestamps."""
+def build_dim_time_rows(timestamps_utc: Iterable[datetime]) -> List[DimTimeRow]:
+    """Build sorted hourly dim_time rows from arbitrary UTC timestamps."""
     hours: Dict[int, datetime] = {}
     for raw_ts in timestamps_utc:
         ts = normalize_utc(raw_ts).replace(minute=0, second=0, microsecond=0)
-        key = _time_key_from_utc(ts)
+        key = time_key_from_utc(ts)
         hours.setdefault(key, ts)
 
-    rows: List[Dict[str, Any]] = []
+    rows: List[DimTimeRow] = []
     for key in sorted(hours):
         ts = hours[key]
         rows.append(
-            {
-                "time_key": key,
-                "full_timestamp_utc": ts,
-                "date": ts.date(),
-                "year": int(ts.year),
-                "month": int(ts.month),
-                "day": int(ts.day),
-                "hour": int(ts.hour),
-                "day_of_week": int(ts.isoweekday()),
-                "is_daytime": bool(6 <= ts.hour < 18),
-            }
+            DimTimeRow(
+                time_key=key,
+                full_timestamp_utc=ts,
+                date=ts.date(),
+                year=int(ts.year),
+                month=int(ts.month),
+                day=int(ts.day),
+                hour=int(ts.hour),
+                day_of_week=int(ts.isoweekday()),
+                is_daytime=bool(6 <= ts.hour < 18),
+            )
         )
     return rows
 
@@ -282,7 +280,7 @@ def compute_hourly_zone_facts(
     oor_rows = compute_out_of_range_minutes(cleaned_readings, thresholds_by_zone)
     oor_by_key: Dict[Tuple[str, int], Tuple[int, int]] = {}
     for item in oor_rows:
-        tkey = _time_key_from_utc(item.bucket_minute)
+        tkey = time_key_from_utc(item.bucket_minute)
         prev_ph, prev_ec = oor_by_key.get((item.zone_id, tkey), (0, 0))
         oor_by_key[(item.zone_id, tkey)] = (
             prev_ph + (1 if item.ph_out_of_range else 0),

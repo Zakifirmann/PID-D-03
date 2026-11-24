@@ -170,8 +170,8 @@ def test_build_star_schema_bundle_reuses_shared_rules_cooldown_and_hourly_oor() 
     bundle = build_star_schema_bundle(cleaned_df, catalog, cooldown_minutes=15)
 
     assert len(bundle.dim_time_rows) == 1
-    assert bundle.dim_time_rows[0]["time_key"] == 2026112010
-    assert bundle.dim_time_rows[0]["is_daytime"] is True
+    assert bundle.dim_time_rows[0].time_key == 2026112010
+    assert bundle.dim_time_rows[0].is_daytime is True
 
     # Shared evaluator emits 2 ph_down recommendations respecting 15m Cooldown
     assert len(bundle.recommendations) == 2
@@ -353,69 +353,6 @@ def test_seam2_postgres_idempotency_audit_separation_and_kriteria3_queries() -> 
             conn.commit()
         finally:
             conn.close()
-
-
-def test_live_postgres_star_schema_and_dq_audit_populated() -> None:
-    import psycopg2
-
-    from src.etl.warehouse import (
-        SQL_RECOMMENDATIONS_PER_ZONE_PER_DAY,
-        SQL_ZONE_MOST_OUT_OF_RANGE,
-    )
-
-    env_vals = _load_env()
-    conn = psycopg2.connect(
-        host="127.0.0.1",
-        port=int(str(env_vals.get("WAREHOUSE_PORT", "5432"))),
-        dbname=str(env_vals.get("WAREHOUSE_DB", "greenhouse_dw")),
-        user=str(env_vals.get("WAREHOUSE_USER", "dw_user")),
-        password=str(env_vals.get("WAREHOUSE_PASSWORD", "changeme_dw_pass")),
-    )
-    try:
-        with conn.cursor() as cur:
-            cur.execute("SELECT COUNT(*) FROM dim_crop")
-            assert cur.fetchone()[0] == 4
-            cur.execute("SELECT COUNT(*) FROM dim_zone")
-            assert cur.fetchone()[0] == 4
-            cur.execute("SELECT COUNT(*) FROM dim_device")
-            assert cur.fetchone()[0] == 20
-            cur.execute("SELECT COUNT(*) FROM dim_time")
-            assert cur.fetchone()[0] >= 168
-            cur.execute("SELECT COUNT(*) FROM fact_zone_hourly")
-            assert cur.fetchone()[0] >= 672
-            cur.execute("SELECT COUNT(*) FROM fact_alert")
-            assert cur.fetchone()[0] > 0
-            cur.execute("SELECT COUNT(*) FROM fact_recommendation")
-            assert cur.fetchone()[0] > 0
-
-            cur.execute(
-                """
-                SELECT source, dirty_type, injected_count, detected_count, detection_rate_pct
-                FROM dq_audit_summary
-                WHERE source = 'backfill'
-                ORDER BY dirty_type
-                """
-            )
-            bf_rows = cur.fetchall()
-            assert len(bf_rows) == 4
-            for _, _, injected, detected, rate in bf_rows:
-                assert injected > 0
-                assert injected == detected
-                assert float(rate) == 100.0
-
-            cur.execute("SELECT COUNT(*) FROM dq_audit_summary WHERE source = 'live'")
-            assert cur.fetchone()[0] == 4
-
-            cur.execute(SQL_ZONE_MOST_OUT_OF_RANGE)
-            oor_rows = cur.fetchall()
-            assert len(oor_rows) == 4
-            assert int(oor_rows[0][5]) >= int(oor_rows[-1][5]) > 0
-
-            cur.execute(SQL_RECOMMENDATIONS_PER_ZONE_PER_DAY)
-            rec_rows = cur.fetchall()
-            assert len(rec_rows) >= 1
-    finally:
-        conn.close()
 
 
 

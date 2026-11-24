@@ -16,6 +16,8 @@ PHYSICAL_BOUNDS: Dict[str, Tuple[float, float]] = {
     "light_lux": (0.0, 150000.0),
 }
 
+PUMP_DOSE_BOUNDS: Tuple[float, float] = (0.0, 10000.0)
+
 _ALERT_THRESHOLD_FIELDS: Dict[str, Tuple[str, str]] = {
     "ph": ("ph_min", "ph_max"),
     "ec_ms_cm": ("ec_min", "ec_max"),
@@ -157,7 +159,11 @@ def sanitize_reading_inflight(raw_reading: Dict[str, Any]) -> Optional[CleanedRe
         dose_ml = raw_data.get("dose_ml")
         if isinstance(pump_on, bool):
             cleaned_metrics["pump_on"] = pump_on
-        if isinstance(dose_ml, (int, float)) and not isinstance(dose_ml, bool) and 0.0 <= float(dose_ml) <= 10000.0:
+        if (
+            isinstance(dose_ml, (int, float))
+            and not isinstance(dose_ml, bool)
+            and PUMP_DOSE_BOUNDS[0] <= float(dose_ml) <= PUMP_DOSE_BOUNDS[1]
+        ):
             cleaned_metrics["dose_ml"] = float(dose_ml)
     else:
         for metric, value in raw_data.items():

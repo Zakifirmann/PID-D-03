@@ -9,7 +9,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 import pandas as pd
 
 from src.etl.models import DIRTY_TYPES, REMEDIATION_STRATEGIES, DqAuditRow
-from src.spark.processor import PHYSICAL_BOUNDS, parse_timestamp_to_utc
+from src.spark.processor import PHYSICAL_BOUNDS, PUMP_DOSE_BOUNDS, parse_timestamp_to_utc
 
 _DEVICE_METRICS: Dict[str, Tuple[str, ...]] = {
     "nutrient": ("ph", "ec_ms_cm", "water_temp_c"),
@@ -19,7 +19,7 @@ _DEVICE_METRICS: Dict[str, Tuple[str, ...]] = {
 
 _NUMERIC_BOUNDS: Dict[str, Tuple[float, float]] = {
     **PHYSICAL_BOUNDS,
-    "dose_ml": (0.0, 10000.0),
+    "dose_ml": PUMP_DOSE_BOUNDS,
 }
 
 _CLEAN_COLUMNS: Tuple[str, ...] = (
@@ -226,10 +226,7 @@ def clean_raw_readings(
 def _resolve_audit_run_id(
     manifest_rows: Sequence[Dict[str, Any]],
     source: str,
-    run_id_override: Optional[str],
 ) -> str:
-    if run_id_override:
-        return run_id_override[:64]
     if source == "backfill":
         run_ids = {str(doc["run_id"]) for doc in manifest_rows if doc.get("run_id")}
         if len(run_ids) == 1:
@@ -241,7 +238,6 @@ def reconcile_dq_audit(
     manifest_docs: Sequence[Dict[str, Any]],
     detected_counts: Dict[str, int],
     source: str,
-    run_id: Optional[str] = None,
     audited_at: Optional[datetime] = None,
 ) -> List[DqAuditRow]:
     """Reconcile Ground-Truth Manifest counts against detected counts for a single source."""
@@ -252,7 +248,7 @@ def reconcile_dq_audit(
         if dtype in injected_by_type:
             injected_by_type[dtype] += int(doc.get("injected_count") or 0)
 
-    resolved_run_id = _resolve_audit_run_id(source_rows, source, run_id)
+    resolved_run_id = _resolve_audit_run_id(source_rows, source)
     audit_ts = (audited_at or datetime.now(timezone.utc)).astimezone(timezone.utc)
 
     results: List[DqAuditRow] = []

@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime
-from typing import Any, Dict, List, Optional, Tuple
+from datetime import date, datetime
+from typing import Dict, List, Optional, Tuple
 
-from src.spark.dosing_rules import DosingRecommendation
+from src.spark.dosing_rules import DosingRecommendation, normalize_utc
 from src.spark.processor import AlertEvent, CropThresholds
 
 DIRTY_TYPES: Tuple[str, ...] = (
@@ -22,6 +22,12 @@ REMEDIATION_STRATEGIES: Dict[str, str] = {
     "out_of_range": "quarantine_from_analytics",
     "null_value": "impute_zone_hour_median_or_quarantine_all_null",
 }
+
+
+def time_key_from_utc(ts_utc: datetime) -> int:
+    """Compute YYYYMMDDHH integer surrogate key from a UTC timestamp."""
+    ts = normalize_utc(ts_utc)
+    return ts.year * 1_000_000 + ts.month * 10_000 + ts.day * 100 + ts.hour
 
 
 @dataclass(frozen=True)
@@ -108,6 +114,30 @@ class MasterCatalog:
 
 
 @dataclass(frozen=True)
+class DimensionKeys:
+    """Surrogate primary key lookups returned after dimension synchronization."""
+
+    crops: Dict[str, int]
+    zones: Dict[str, int]
+    devices: Dict[str, int]
+
+
+@dataclass(frozen=True)
+class DimTimeRow:
+    """Hourly time dimension row matching dim_time."""
+
+    time_key: int
+    full_timestamp_utc: datetime
+    date: date
+    year: int
+    month: int
+    day: int
+    hour: int
+    day_of_week: int
+    is_daytime: bool
+
+
+@dataclass(frozen=True)
 class DqAuditRow:
     """Single row in dq_audit_summary reconciling injected vs detected counts."""
 
@@ -146,7 +176,7 @@ class HourlyZoneFact:
 class StarSchemaBundle:
     """Transformed dimensions and facts ready for idempotent warehouse upsert."""
 
-    dim_time_rows: List[Dict[str, Any]]
+    dim_time_rows: List[DimTimeRow]
     hourly_facts: List[HourlyZoneFact]
     alerts: List[AlertEvent]
     recommendations: List[DosingRecommendation]

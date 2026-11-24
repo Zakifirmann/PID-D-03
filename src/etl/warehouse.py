@@ -1,24 +1,22 @@
-"""MySQL/MongoDB extractors, idempotent PostgreSQL Star Schema loader, and analytics SQL."""
+"""Idempotent PostgreSQL Star Schema loader and Kriteria #3 analytical SQL."""
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
 import os
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Sequence
 
 import psycopg2
 from psycopg2.extras import execute_values
-import pymysql
 
 from src.etl.models import (
+    DimTimeRow,
+    DimensionKeys,
     DqAuditRow,
     HourlyZoneFact,
     MasterCatalog,
-    MasterCrop,
-    MasterDevice,
-    MasterZone,
+    time_key_from_utc,
 )
-from src.simulator.mongo_sink import connect_mongo_from_env
+from src.etl.sources import retry_connect
 from src.spark.dosing_rules import DosingRecommendation, normalize_utc
 from src.spark.processor import AlertEvent
 
@@ -58,158 +56,26 @@ ORDER BY dt.date ASC, dz.zone_id ASC
 """.strip()
 
 
-def _time_key_from_utc(ts_utc: datetime) -> int:
-    ts = normalize_utc(ts_utc)
-    return ts.year * 1_000_000 + ts.month * 10_000 + ts.day * 100 + ts.hour
+def connect_warehouse_from_env(max_attempts: int = 10) -> Any:
+    """Create a psycopg2 connection to PostgreSQL greenhouse_dw with bounded retry."""
+    host = os.getenv("WAREHOUSE_HOST", "postgres")
+    port = int(os.getenv("WAREHOUSE_PORT", "5432"))
+    dbname = os.getenv("WAREHOUSE_DB", "greenhouse_dw")
+    user = os.getenv("WAREHOUSE_USER", "dw_user")
+    password = os.getenv("WAREHOUSE_PASSWORD", "changeme_dw_pass")
 
-
-def load_master_catalog_from_mysql(
-    host: Optional[str] = None,
-    port: Optional[int] = None,
-    user: Optional[str] = None,
-    password: Optional[str] = None,
-    database: Optional[str] = None,
-) -> MasterCatalog:
-    """Extract Crop, Zone, and active Device master data from MySQL greenhouse_master."""
-    conn = pymysql.connect(
-        host=host or os.getenv("MYSQL_HOST", "mysql"),
-        port=int(port or os.getenv("MYSQL_PORT", "3306")),
-        user=user or os.getenv("MYSQL_USER", "pid_user"),
-        password=password or os.getenv("MYSQL_PASSWORD", "changeme_mysql_user"),
-        database=database or os.getenv("MYSQL_DATABASE", "greenhouse_master"),
-        connect_timeout=5,
-        cursorclass=pymysql.cursors.DictCursor,
-    )
-    try:
-        with conn.cursor() as cur:
-            cur.execute(
-                """
-                SELECT
-                    crop_code, crop_name,
-                    ph_min, ph_max, ec_min, ec_max,
-                    water_temp_min, water_temp_max,
-                    air_temp_min, air_temp_max,
-                    humidity_min, humidity_max
-                FROM crops
-                ORDER BY crop_code
-                """
-            )
-            crop_rows = cur.fetchall()
-
-            cur.execute(
-                """
-                SELECT zone_id, zone_name, crop_code, reservoir_capacity_l
-                FROM zones
-                ORDER BY zone_id
-                """
-            )
-            zone_rows = cur.fetchall()
-
-            cur.execute(
-                """
-                SELECT device_id, device_type, zone_id, installed_at
-                FROM devices
-                WHERE is_active = TRUE
-                ORDER BY zone_id, device_id
-                """
-            )
-            device_rows = cur.fetchall()
-    finally:
-        conn.close()
-
-    crops = tuple(
-        MasterCrop(
-            crop_code=str(r["crop_code"]),
-            crop_name=str(r["crop_name"]),
-            ph_min=float(r["ph_min"]),
-            ph_max=float(r["ph_max"]),
-            ec_min=float(r["ec_min"]),
-            ec_max=float(r["ec_max"]),
-            water_temp_min=float(r["water_temp_min"]),
-            water_temp_max=float(r["water_temp_max"]),
-            air_temp_min=float(r["air_temp_min"]),
-            air_temp_max=float(r["air_temp_max"]),
-            humidity_min=float(r["humidity_min"]),
-            humidity_max=float(r["humidity_max"]),
-        )
-        for r in crop_rows
-    )
-    zones = tuple(
-        MasterZone(
-            zone_id=str(r["zone_id"]),
-            zone_name=str(r["zone_name"]),
-            crop_code=str(r["crop_code"]),
-            reservoir_capacity_l=float(r["reservoir_capacity_l"]),
-        )
-        for r in zone_rows
-    )
-    devices = tuple(
-        MasterDevice(
-            device_id=str(r["device_id"]),
-            device_type=str(r["device_type"]),
-            zone_id=str(r["zone_id"]),
-            installed_at=normalize_utc(r["installed_at"])
-            if isinstance(r["installed_at"], datetime)
-            else datetime.now(timezone.utc),
-        )
-        for r in device_rows
-    )
-    if not crops or not zones or not devices:
-        raise RuntimeError("MySQL greenhouse_master returned empty crops, zones, or devices")
-    return MasterCatalog(crops=crops, zones=zones, devices=devices)
-
-
-def extract_mongo_raw_by_source(
-    sources: Sequence[str] = ("backfill", "live"),
-) -> Tuple[Dict[str, List[Dict[str, Any]]], Dict[str, List[Dict[str, Any]]]]:
-    """Extract Telemetry Readings and Ground-Truth Manifest documents grouped by source."""
-    readings_coll_name = os.getenv("MONGO_COLLECTION_READINGS", "sensor_readings")
-    manifest_coll_name = os.getenv("MONGO_COLLECTION_MANIFEST", "dirty_injection_manifest")
-    reading_projection = {
-        "_id": 0,
-        "device_id": 1,
-        "device_type": 1,
-        "zone_id": 1,
-        "timestamp": 1,
-        "data": 1,
-        "source": 1,
-    }
-    manifest_projection = {
-        "_id": 0,
-        "run_id": 1,
-        "source": 1,
-        "dirty_type": 1,
-        "zone_id": 1,
-        "injected_count": 1,
-    }
-
-    client, db = connect_mongo_from_env()
-    try:
-        readings_coll = db[readings_coll_name]
-        manifest_coll = db[manifest_coll_name]
-        raw_by_source: Dict[str, List[Dict[str, Any]]] = {}
-        manifest_by_source: Dict[str, List[Dict[str, Any]]] = {}
-        for src in sources:
-            raw_by_source[src] = list(
-                readings_coll.find({"source": src}, reading_projection).batch_size(10000)
-            )
-            manifest_by_source[src] = list(
-                manifest_coll.find({"source": src}, manifest_projection).batch_size(2000)
-            )
-        return raw_by_source, manifest_by_source
-    finally:
-        client.close()
-
-
-def connect_warehouse_from_env() -> Any:
-    """Create a psycopg2 connection to PostgreSQL greenhouse_dw from environment settings."""
-    return psycopg2.connect(
-        host=os.getenv("WAREHOUSE_HOST", "postgres"),
-        port=int(os.getenv("WAREHOUSE_PORT", "5432")),
-        dbname=os.getenv("WAREHOUSE_DB", "greenhouse_dw"),
-        user=os.getenv("WAREHOUSE_USER", "dw_user"),
-        password=os.getenv("WAREHOUSE_PASSWORD", "changeme_dw_pass"),
-        connect_timeout=5,
+    return retry_connect(
+        f"PostgreSQL {host}:{port}/{dbname}",
+        lambda: psycopg2.connect(
+            host=host,
+            port=port,
+            dbname=dbname,
+            user=user,
+            password=password,
+            connect_timeout=5,
+        ),
+        (psycopg2.OperationalError, OSError),
+        max_attempts=max_attempts,
     )
 
 
@@ -241,7 +107,7 @@ class WarehouseLoader:
             self._conn.rollback()
             raise
 
-    def sync_master_dimensions(self, catalog: MasterCatalog) -> Dict[str, Dict[str, int]]:
+    def sync_master_dimensions(self, catalog: MasterCatalog) -> DimensionKeys:
         """Upsert dim_crop, dim_zone, and dim_device idempotently and return surrogate keys."""
         crop_sql = """
             INSERT INTO dim_crop (
@@ -333,18 +199,14 @@ class WarehouseLoader:
         )
         device_keys = self._fetch_key_map("SELECT device_id, device_key FROM dim_device")
 
-        return {
-            "crops": crop_keys,
-            "zones": zone_keys,
-            "devices": device_keys,
-        }
+        return DimensionKeys(crops=crop_keys, zones=zone_keys, devices=device_keys)
 
     def _fetch_key_map(self, sql: str) -> Dict[str, int]:
         with self._conn.cursor() as cur:
             cur.execute(sql)
             return {str(row[0]): int(row[1]) for row in cur.fetchall()}
 
-    def upsert_dim_time(self, dim_time_rows: Sequence[Dict[str, Any]]) -> int:
+    def upsert_dim_time(self, dim_time_rows: Sequence[DimTimeRow]) -> int:
         """Upsert hourly dim_time rows idempotently."""
         sql = """
             INSERT INTO dim_time (
@@ -362,15 +224,15 @@ class WarehouseLoader:
         """
         values = [
             (
-                row["time_key"],
-                row["full_timestamp_utc"],
-                row["date"],
-                row["year"],
-                row["month"],
-                row["day"],
-                row["hour"],
-                row["day_of_week"],
-                row["is_daytime"],
+                row.time_key,
+                row.full_timestamp_utc,
+                row.date,
+                row.year,
+                row.month,
+                row.day,
+                row.hour,
+                row.day_of_week,
+                row.is_daytime,
             )
             for row in dim_time_rows
         ]
@@ -466,9 +328,7 @@ class WarehouseLoader:
     def upsert_fact_alerts(
         self,
         alerts: Sequence[AlertEvent],
-        zone_keys: Dict[str, int],
-        crop_keys: Dict[str, int],
-        device_keys: Dict[str, int],
+        dim_keys: DimensionKeys,
     ) -> int:
         """Upsert historical Alert facts keyed by alert_id."""
         sql = """
@@ -492,10 +352,10 @@ class WarehouseLoader:
         values = [
             (
                 a.alert_id,
-                _time_key_from_utc(a.triggered_at),
-                zone_keys[a.zone_id],
-                crop_keys[a.crop_code],
-                device_keys[a.device_id],
+                time_key_from_utc(a.triggered_at),
+                dim_keys.zones[a.zone_id],
+                dim_keys.crops[a.crop_code],
+                dim_keys.devices[a.device_id],
                 a.metric_name,
                 a.observed_value,
                 a.threshold_min,
@@ -504,16 +364,18 @@ class WarehouseLoader:
                 normalize_utc(a.triggered_at),
             )
             for a in alerts
-            if a.zone_id in zone_keys and a.crop_code in crop_keys and a.device_id in device_keys
+            if (
+                a.zone_id in dim_keys.zones
+                and a.crop_code in dim_keys.crops
+                and a.device_id in dim_keys.devices
+            )
         ]
         return self._execute_upsert(sql, values)
 
     def upsert_fact_recommendations(
         self,
         recommendations: Sequence[DosingRecommendation],
-        zone_keys: Dict[str, int],
-        crop_keys: Dict[str, int],
-        device_keys: Dict[str, int],
+        dim_keys: DimensionKeys,
         zone_to_crop_code: Dict[str, str],
     ) -> int:
         """Upsert historical Dosing Recommendation facts keyed by rec_id."""
@@ -545,19 +407,19 @@ class WarehouseLoader:
         for r in recommendations:
             crop_code = zone_to_crop_code.get(r.zone_id)
             if (
-                r.zone_id not in zone_keys
+                r.zone_id not in dim_keys.zones
                 or crop_code is None
-                or crop_code not in crop_keys
-                or r.pump_device_id not in device_keys
+                or crop_code not in dim_keys.crops
+                or r.pump_device_id not in dim_keys.devices
             ):
                 continue
             values.append(
                 (
                     r.rec_id,
-                    _time_key_from_utc(r.created_at),
-                    zone_keys[r.zone_id],
-                    crop_keys[crop_code],
-                    device_keys[r.pump_device_id],
+                    time_key_from_utc(r.created_at),
+                    dim_keys.zones[r.zone_id],
+                    dim_keys.crops[crop_code],
+                    dim_keys.devices[r.pump_device_id],
                     r.recommendation_type,
                     r.trigger_metric,
                     r.trigger_avg_value,
