@@ -253,6 +253,37 @@ services:
     networks:
       - greenhouse_net
 
+  init-backfill:
+    build:
+      context: .
+      dockerfile: src/simulator/Dockerfile
+    container_name: pid-init-backfill
+    restart: "no"
+    mem_limit: 256m
+    command: ["python", "-m", "src.simulator.backfill_runner"]
+    depends_on:
+      mysql:
+        condition: service_healthy
+      mongodb:
+        condition: service_healthy
+    environment:
+      SIM_BACKFILL_DAYS: ${SIM_BACKFILL_DAYS:-7}
+      SIM_DIRTY_RATE: ${SIM_DIRTY_RATE:-0.05}
+      MYSQL_HOST: ${MYSQL_HOST:-mysql}
+      MYSQL_PORT: ${MYSQL_PORT:-3306}
+      MYSQL_DATABASE: ${MYSQL_DATABASE:-greenhouse_master}
+      MYSQL_USER: ${MYSQL_USER:-pid_user}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:-changeme_mysql_user}
+      MONGO_HOST: ${MONGO_HOST:-mongodb}
+      MONGO_PORT: ${MONGO_PORT:-27017}
+      MONGO_INITDB_ROOT_USERNAME: ${MONGO_INITDB_ROOT_USERNAME:-root}
+      MONGO_INITDB_ROOT_PASSWORD: ${MONGO_INITDB_ROOT_PASSWORD:-changeme_mongo}
+      MONGO_DB: ${MONGO_DB:-greenhouse_raw}
+      MONGO_COLLECTION_READINGS: ${MONGO_COLLECTION_READINGS:-sensor_readings}
+      MONGO_COLLECTION_MANIFEST: ${MONGO_COLLECTION_MANIFEST:-dirty_injection_manifest}
+    networks:
+      - greenhouse_net
+
 networks:
   greenhouse_net:
     driver: bridge

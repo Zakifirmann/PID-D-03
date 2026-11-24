@@ -1,2 +1,3 @@
 paho-mqtt==2.1.0
 pymongo==4.20.1
+pymysql==1.1.1
