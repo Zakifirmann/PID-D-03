@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 import os
 import time
-from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, TypeVar
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, Type, TypeVar
 
 import pymysql
 
@@ -19,7 +19,7 @@ T = TypeVar("T")
 def retry_connect(
     label: str,
     connect_fn: Callable[[], T],
-    retryable_exceptions: Tuple[type[BaseException], ...],
+    retryable_exceptions: Tuple[Type[BaseException], ...],
     max_attempts: int = 10,
 ) -> T:
     """Execute a connection/fetch function with bounded exponential backoff on transient errors."""
