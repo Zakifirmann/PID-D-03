@@ -1,15 +1,17 @@
-"""MySQL Crop threshold repository and PostgreSQL serving sink for Spark streaming (Python 3.8+)."""
+"""MySQL Crop threshold/Device repositories and PostgreSQL serving sink (Python 3.8+)."""
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
 import os
 import time
-from typing import Any, Callable, Dict, List, Optional, TypeVar
+from typing import Any, Callable, Dict, List, Optional, Tuple, TypeVar
 
 import psycopg2
 from psycopg2.extras import execute_values
 import pymysql
 
+from src.spark.dosing_rules import DosingRecommendation
 from src.spark.processor import (
     AlertEvent,
     CropThresholds,
@@ -32,19 +34,23 @@ def _retry_until_ready(label: str, fn: Callable[[], T]) -> T:
 
 
 class CropThresholdRepository:
-    """Loads Zone -> Crop thresholds from MySQL with a short TTL cache."""
+    """Loads Zone -> Crop thresholds and pump Devices from MySQL with a short TTL cache."""
 
     def __init__(
         self,
         ttl_seconds: float = 30.0,
         fetcher: Optional[Callable[[], Dict[str, CropThresholds]]] = None,
+        pump_fetcher: Optional[Callable[[], Dict[str, str]]] = None,
         clock: Optional[Callable[[], float]] = None,
     ) -> None:
         self.ttl_seconds = ttl_seconds
         self._fetcher = fetcher
+        self._pump_fetcher = pump_fetcher
         self._clock = clock or time.monotonic
         self._cache: Dict[str, CropThresholds] = {}
         self._last_loaded_mono: float = 0.0
+        self._pump_cache: Dict[str, str] = {}
+        self._pump_last_loaded_mono: float = 0.0
 
         self._host = os.getenv("MYSQL_HOST", "mysql")
         self._port = int(os.getenv("MYSQL_PORT", "3306"))
@@ -52,8 +58,8 @@ class CropThresholdRepository:
         self._password = os.getenv("MYSQL_PASSWORD", "changeme_mysql_user")
         self._database = os.getenv("MYSQL_DATABASE", "greenhouse_master")
 
-    def _fetch_from_mysql(self) -> Dict[str, CropThresholds]:
-        conn = pymysql.connect(
+    def _connect_mysql(self) -> Any:
+        return pymysql.connect(
             host=self._host,
             port=self._port,
             user=self._user,
@@ -62,6 +68,9 @@ class CropThresholdRepository:
             connect_timeout=5,
             cursorclass=pymysql.cursors.DictCursor,
         )
+
+    def _fetch_from_mysql(self) -> Dict[str, CropThresholds]:
+        conn = self._connect_mysql()
         try:
             with conn.cursor() as cur:
                 cur.execute(
@@ -100,25 +109,65 @@ class CropThresholdRepository:
             for row in rows
         }
 
+    def _fetch_pumps_from_mysql(self) -> Dict[str, str]:
+        conn = self._connect_mysql()
+        try:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT zone_id, device_id
+                    FROM devices
+                    WHERE device_type = 'pump' AND is_active = TRUE
+                    ORDER BY device_id
+                    """
+                )
+                rows = cur.fetchall()
+        finally:
+            conn.close()
+
+        pumps: Dict[str, str] = {}
+        for row in rows:
+            pumps.setdefault(row["zone_id"], row["device_id"])
+        return pumps
+
+    def _refresh_cache(
+        self,
+        cache: Dict[str, T],
+        last_loaded: float,
+        fetch_fn: Callable[[], Dict[str, T]],
+        label: str,
+    ) -> Tuple[Dict[str, T], float]:
+        now_mono = self._clock()
+        if not cache:
+            loaded = _retry_until_ready(f"MySQL {self._host}:{self._port} ({label})", fetch_fn)
+            return loaded, now_mono
+        if (now_mono - last_loaded) >= self.ttl_seconds:
+            try:
+                loaded = fetch_fn()
+                return loaded, now_mono
+            except Exception as exc:
+                print(f"{label} refresh failed, using cached values: {exc}", flush=True)
+        return cache, last_loaded
+
     def get_thresholds(self) -> Dict[str, CropThresholds]:
         """Return cached Zone thresholds, refreshing from MySQL after ttl_seconds."""
-        now_mono = self._clock()
-        fetch_fn = self._fetcher or self._fetch_from_mysql
-        if not self._cache:
-            self._cache = _retry_until_ready(
-                f"MySQL {self._host}:{self._port}",
-                fetch_fn,
-            )
-            self._last_loaded_mono = now_mono
-            return self._cache
-
-        if (now_mono - self._last_loaded_mono) >= self.ttl_seconds:
-            try:
-                self._cache = fetch_fn()
-                self._last_loaded_mono = now_mono
-            except Exception as exc:
-                print(f"Threshold refresh failed, using cached values: {exc}", flush=True)
+        self._cache, self._last_loaded_mono = self._refresh_cache(
+            self._cache,
+            self._last_loaded_mono,
+            self._fetcher or self._fetch_from_mysql,
+            "Threshold",
+        )
         return self._cache
+
+    def get_pump_devices(self) -> Dict[str, str]:
+        """Return cached Zone -> active pump device_id mapping from MySQL."""
+        self._pump_cache, self._pump_last_loaded_mono = self._refresh_cache(
+            self._pump_cache,
+            self._pump_last_loaded_mono,
+            self._pump_fetcher or self._fetch_pumps_from_mysql,
+            "Pump device",
+        )
+        return self._pump_cache
 
 
 class PostgresServingSink:
@@ -146,8 +195,35 @@ class PostgresServingSink:
                 connect_timeout=5,
             )
 
-        self._conn = _retry_until_ready(f"PostgreSQL {self._host}:{self._port}/{self._dbname}", _connect)
+        self._conn = _retry_until_ready(
+            f"PostgreSQL {self._host}:{self._port}/{self._dbname}",
+            _connect,
+        )
         return self._conn
+
+    def fetch_one(self, sql: str, params: Tuple[Any, ...]) -> Optional[Tuple[Any, ...]]:
+        """Execute a parameterized SELECT query and return the first row if present."""
+        conn = self._ensure_connection()
+        try:
+            with conn.cursor() as cur:
+                cur.execute(sql, params)
+                return cur.fetchone()
+        except Exception:
+            conn.rollback()
+            self._conn = None
+            raise
+
+    def execute(self, sql: str, params: Tuple[Any, ...]) -> None:
+        """Execute a single parameterized write statement and commit immediately."""
+        conn = self._ensure_connection()
+        try:
+            with conn.cursor() as cur:
+                cur.execute(sql, params)
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            self._conn = None
+            raise
 
     def _execute_upsert(
         self,
@@ -254,6 +330,81 @@ class PostgresServingSink:
         ]
         self._execute_upsert(sql, values, template="(%s, %s, %s, %s, NOW())")
 
+    def upsert_recommendations(self, recommendations: List[DosingRecommendation]) -> None:
+        """Persist generated Dosing Recommendation rows into rt_recommendations idempotently."""
+        sql = """
+            INSERT INTO rt_recommendations (
+                rec_id, zone_id, pump_device_id, recommendation_type,
+                trigger_metric, trigger_avg_value, threshold_min, threshold_max,
+                sample_count, window_start, window_end, recommended_dose_ml,
+                cooldown_until, created_at
+            ) VALUES %s
+            ON CONFLICT (rec_id) DO NOTHING
+        """
+        values = [
+            (
+                r.rec_id,
+                r.zone_id,
+                r.pump_device_id,
+                r.recommendation_type,
+                r.trigger_metric,
+                r.trigger_avg_value,
+                r.threshold_min,
+                r.threshold_max,
+                r.sample_count,
+                r.window_start,
+                r.window_end,
+                r.recommended_dose_ml,
+                r.cooldown_until,
+                r.created_at,
+            )
+            for r in recommendations
+        ]
+        self._execute_upsert(sql, values)
+
     def close(self) -> None:
         if self._conn is not None and self._conn.closed == 0:
             self._conn.close()
+
+
+class PostgresCooldownStore:
+    """PostgreSQL-backed CooldownStore persisted in rt_recommendation_cooldown."""
+
+    def __init__(self, sink: PostgresServingSink) -> None:
+        self._sink = sink
+
+    def get_cooldown_until(self, zone_id: str, recommendation_type: str) -> Optional[datetime]:
+        """Fetch active Cooldown expiry timestamp from PostgreSQL, or None."""
+        row = self._sink.fetch_one(
+            """
+            SELECT cooldown_until
+            FROM rt_recommendation_cooldown
+            WHERE zone_id = %s AND recommendation_type = %s
+            """,
+            (zone_id, recommendation_type),
+        )
+        if row is None or row[0] is None:
+            return None
+        ts = row[0]
+        if ts.tzinfo is None:
+            return ts.replace(tzinfo=timezone.utc)
+        return ts.astimezone(timezone.utc)
+
+    def set_cooldown_until(
+        self,
+        zone_id: str,
+        recommendation_type: str,
+        cooldown_until: datetime,
+    ) -> None:
+        """Upsert Cooldown expiry timestamp in PostgreSQL so restarts preserve state."""
+        self._sink.execute(
+            """
+            INSERT INTO rt_recommendation_cooldown (
+                zone_id, recommendation_type, cooldown_until, updated_at
+            ) VALUES (%s, %s, %s, NOW())
+            ON CONFLICT (zone_id, recommendation_type) DO UPDATE SET
+                cooldown_until = EXCLUDED.cooldown_until,
+                updated_at = NOW()
+            """,
+            (zone_id, recommendation_type, cooldown_until.astimezone(timezone.utc)),
+        )
