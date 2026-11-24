@@ -18,22 +18,33 @@ def extract_kafka_key(raw_bytes: bytes) -> tuple[str, bytes]:
     return "unknown", raw_bytes
 
 
+def partition_for_zone(zone_id: str, num_partitions: int = 3) -> int:
+    """Map zone_id deterministically across Kafka partitions while keeping per-Zone order."""
+    if zone_id.startswith("BED-"):
+        suffix = zone_id.removeprefix("BED-")
+        if suffix.isdigit():
+            return (int(suffix) - 1) % num_partitions
+    return sum(zone_id.encode("utf-8")) % num_partitions
+
+
 def build_raw_mongo_document(
     raw_bytes: bytes,
     ingested_at: datetime | None = None,
     source: str = "live",
 ) -> dict[str, Any]:
     """Build raw MongoDB document preserving all original Telemetry Reading fields verbatim."""
-    utc_now = (ingested_at or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    ingested_ts = (ingested_at or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    doc: dict[str, Any] | None = None
     try:
         parsed = json.loads(raw_bytes.decode("utf-8"))
         if isinstance(parsed, dict):
             doc = dict(parsed)
-        else:
-            doc = {"raw_text": raw_bytes.decode("utf-8", errors="replace")}
     except (UnicodeDecodeError, json.JSONDecodeError):
+        pass
+
+    if doc is None:
         doc = {"raw_text": raw_bytes.decode("utf-8", errors="replace")}
 
-    doc["ingested_at"] = utc_now
+    doc["ingested_at"] = ingested_ts
     doc["source"] = source
     return doc

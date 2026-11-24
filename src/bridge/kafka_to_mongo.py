@@ -10,32 +10,25 @@ from typing import Any
 from kafka import KafkaConsumer
 from pymongo import MongoClient
 
+from src.bridge.retry import retry_with_backoff
 from src.bridge.transform import build_raw_mongo_document
 
 
-def ensure_mongo_indexes(
-    db: Any,
-    readings_collection: str,
-    manifest_collection: str,
-) -> None:
-    """Create required query indexes on raw MongoDB collections idempotently."""
+def ensure_mongo_indexes(db: Any, readings_collection: str) -> None:
+    """Create required query indexes on raw sensor_readings collection idempotently."""
     readings = db[readings_collection]
     readings.create_index([("zone_id", 1), ("ingested_at", -1)])
     readings.create_index([("source", 1), ("ingested_at", -1)])
 
-    manifest = db[manifest_collection]
-    manifest.create_index([("source", 1), ("window_start", -1)])
 
-
-def _connect_mongo_with_retry() -> tuple[MongoClient, Any]:
+def _connect_mongo() -> tuple[MongoClient, Any]:
     host = os.getenv("MONGO_HOST", "mongodb")
     port = int(os.getenv("MONGO_PORT", "27017"))
     user = os.getenv("MONGO_INITDB_ROOT_USERNAME", "root")
     password = os.getenv("MONGO_INITDB_ROOT_PASSWORD", "changeme_mongo")
     db_name = os.getenv("MONGO_DB", "greenhouse_raw")
 
-    delay = 1.0
-    while True:
+    def _connect() -> tuple[MongoClient, Any]:
         client = MongoClient(
             host=host,
             port=port,
@@ -47,28 +40,11 @@ def _connect_mongo_with_retry() -> tuple[MongoClient, Any]:
         try:
             client.admin.command("ping")
             return client, client[db_name]
-        except Exception as exc:
+        except Exception:
             client.close()
-            print(f"Waiting for MongoDB {host}:{port} ({exc})", flush=True)
-            time.sleep(delay)
-            delay = min(delay * 2.0, 5.0)
+            raise
 
-
-def _connect_consumer_with_retry(bootstrap_servers: str, topic: str, group_id: str) -> KafkaConsumer:
-    delay = 1.0
-    while True:
-        try:
-            return KafkaConsumer(
-                topic,
-                bootstrap_servers=bootstrap_servers,
-                group_id=group_id,
-                auto_offset_reset="earliest",
-                enable_auto_commit=True,
-            )
-        except Exception as exc:
-            print(f"Waiting for Kafka consumer {bootstrap_servers} ({exc})", flush=True)
-            time.sleep(delay)
-            delay = min(delay * 2.0, 5.0)
+    return retry_with_backoff(f"MongoDB {host}:{port}", _connect)
 
 
 def run_consumer() -> None:
@@ -76,14 +52,22 @@ def run_consumer() -> None:
     bootstrap = os.getenv("KAFKA_BOOTSTRAP_SERVERS", "kafka:29092")
     topic_raw = os.getenv("KAFKA_TOPIC_RAW", "greenhouse.telemetry.raw")
     readings_coll_name = os.getenv("MONGO_COLLECTION_READINGS", "sensor_readings")
-    manifest_coll_name = os.getenv("MONGO_COLLECTION_MANIFEST", "dirty_injection_manifest")
     batch_size = int(os.getenv("MONGO_BATCH_SIZE", "25"))
 
-    mongo_client, db = _connect_mongo_with_retry()
-    ensure_mongo_indexes(db, readings_coll_name, manifest_coll_name)
+    mongo_client, db = _connect_mongo()
+    ensure_mongo_indexes(db, readings_coll_name)
     readings_coll = db[readings_coll_name]
 
-    consumer = _connect_consumer_with_retry(bootstrap, topic_raw, "greenhouse-raw-mongo-consumer")
+    consumer = retry_with_backoff(
+        f"Kafka consumer {bootstrap}",
+        lambda: KafkaConsumer(
+            topic_raw,
+            bootstrap_servers=bootstrap,
+            group_id="greenhouse-raw-mongo-consumer",
+            auto_offset_reset="earliest",
+            enable_auto_commit=False,
+        ),
+    )
 
     running = True
 
@@ -101,19 +85,21 @@ def run_consumer() -> None:
 
     try:
         while running:
-            records_by_tp = consumer.poll(timeout_ms=500, max_records=batch_size)
+            batches_by_tp = consumer.poll(timeout_ms=500, max_records=batch_size)
             now_utc = datetime.now(timezone.utc)
-            for tp_messages in records_by_tp.values():
+            for tp_messages in batches_by_tp.values():
                 for msg in tp_messages:
                     pending.append(build_raw_mongo_document(msg.value, ingested_at=now_utc, source="live"))
 
             if pending and (len(pending) >= batch_size or (time.monotonic() - last_flush) >= 1.0):
                 readings_coll.insert_many(pending)
+                consumer.commit()
                 pending.clear()
                 last_flush = time.monotonic()
     finally:
         if pending:
             readings_coll.insert_many(pending)
+            consumer.commit()
         consumer.close()
         mongo_client.close()
 

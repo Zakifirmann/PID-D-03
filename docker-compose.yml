@@ -214,7 +214,6 @@ services:
       MONGO_INITDB_ROOT_PASSWORD: ${MONGO_INITDB_ROOT_PASSWORD:-changeme_mongo}
       MONGO_DB: ${MONGO_DB:-greenhouse_raw}
       MONGO_COLLECTION_READINGS: ${MONGO_COLLECTION_READINGS:-sensor_readings}
-      MONGO_COLLECTION_MANIFEST: ${MONGO_COLLECTION_MANIFEST:-dirty_injection_manifest}
     networks:
       - greenhouse_net
 

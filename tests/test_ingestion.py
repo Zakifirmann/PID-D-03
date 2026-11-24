@@ -130,3 +130,42 @@ def test_docker_compose_adds_kraft_kafka_mongodb_bridge_and_raw_consumer_within_
     sim = services["simulator"]
     assert sim["depends_on"]["mongodb"]["condition"] == "service_healthy"
     assert "MONGO_COLLECTION_MANIFEST" in sim["environment"]
+
+
+def test_zone_partition_mapping_distributes_all_four_beds_across_partitions() -> None:
+    from src.bridge.transform import partition_for_zone
+
+    partitions = {zone: partition_for_zone(zone, 3) for zone in ("BED-01", "BED-02", "BED-03", "BED-04")}
+    assert len(set(partitions.values())) == 3
+
+
+def test_live_mongodb_receives_all_20_devices_indexes_and_manifest() -> None:
+    from dotenv import dotenv_values
+    from pymongo import MongoClient
+
+    env = dotenv_values(PROJECT_ROOT / ".env.example")
+    env_path = PROJECT_ROOT / ".env"
+    if env_path.exists():
+        env.update(dotenv_values(env_path))
+
+    client = MongoClient(
+        host="127.0.0.1",
+        port=int(env.get("MONGO_PORT") or 27017),
+        username=env.get("MONGO_INITDB_ROOT_USERNAME") or "root",
+        password=env.get("MONGO_INITDB_ROOT_PASSWORD") or "changeme_mongo",
+        authSource="admin",
+        serverSelectionTimeoutMS=3000,
+    )
+    try:
+        db = client[env.get("MONGO_DB") or "greenhouse_raw"]
+        readings = db[env.get("MONGO_COLLECTION_READINGS") or "sensor_readings"]
+        manifest = db[env.get("MONGO_COLLECTION_MANIFEST") or "dirty_injection_manifest"]
+
+        assert readings.count_documents({"source": "live"}) >= 20
+        devices = readings.distinct("device_id", {"source": "live"})
+        assert len(devices) == 20
+        indexes = set(readings.index_information().keys())
+        assert {"zone_id_1_ingested_at_-1", "source_1_ingested_at_-1"}.issubset(indexes)
+        assert manifest.count_documents({"source": "live"}) >= 1
+    finally:
+        client.close()
