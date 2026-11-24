@@ -196,3 +196,12 @@ def test_docker_compose_includes_mosquitto_and_simulator_within_budget() -> None
     assert services["simulator"]["mem_limit"] == "128m"
     depends = services["simulator"].get("depends_on", {})
     assert depends["mosquitto"]["condition"] == "service_healthy"
+
+
+def test_next_tick_timestamp_prevents_sleep_jitter_collisions() -> None:
+    from src.simulator.generator import next_tick_timestamp
+
+    t1 = next_tick_timestamp(datetime(2026, 11, 24, 8, 0, 0, 998000, tzinfo=timezone.utc), None)
+    t2 = next_tick_timestamp(datetime(2026, 11, 24, 8, 0, 0, 999500, tzinfo=timezone.utc), t1)
+    assert t1 == datetime(2026, 11, 24, 8, 0, 0, tzinfo=timezone.utc)
+    assert t2 == datetime(2026, 11, 24, 8, 0, 1, tzinfo=timezone.utc)

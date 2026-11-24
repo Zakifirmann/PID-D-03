@@ -9,8 +9,16 @@ import signal
 import time
 import paho.mqtt.client as mqtt
 
-from src.simulator.catalog import ManifestEntry, ManifestSink, StdoutManifestSink
-from src.simulator.generator import GreenhouseSimulator, topic_for_reading
+from src.simulator.catalog import (
+    ManifestSink,
+    StdoutManifestSink,
+    build_manifest_entries,
+)
+from src.simulator.generator import (
+    GreenhouseSimulator,
+    next_tick_timestamp,
+    topic_for_reading,
+)
 
 
 def _flush_manifest_buffer(
@@ -23,18 +31,13 @@ def _flush_manifest_buffer(
 ) -> None:
     if not buffer:
         return
-    entries = [
-        ManifestEntry(
-            run_id=run_id,
-            source=source,
-            dirty_type=dirty_type,
-            zone_id=zone_id,
-            injected_count=count,
-            window_start=window_start,
-            window_end=window_end,
-        )
-        for (dirty_type, zone_id), count in sorted(buffer.items())
-    ]
+    entries = build_manifest_entries(
+        buffer,
+        run_id=run_id,
+        source=source,
+        window_start=window_start,
+        window_end=window_end,
+    )
     sink.write_manifest(entries)
     buffer.clear()
 
@@ -79,6 +82,7 @@ def run_live_loop(manifest_sink: ManifestSink | None = None) -> None:
     manifest_buffer: dict[tuple[str, str], int] = {}
     window_start = datetime.now(timezone.utc)
     last_flush_mono = time.monotonic()
+    last_tick_utc: datetime | None = None
 
     print(
         f"Simulator started: devices={len(sim.devices)} rate_hz={rate_hz} "
@@ -90,7 +94,9 @@ def run_live_loop(manifest_sink: ManifestSink | None = None) -> None:
         while running:
             tick_start_mono = time.monotonic()
             now_utc = datetime.now(timezone.utc)
-            batch = sim.step(now_utc, dt_seconds=interval_s)
+            tick_utc = next_tick_timestamp(now_utc, last_tick_utc)
+            last_tick_utc = tick_utc
+            batch = sim.step(tick_utc, dt_seconds=interval_s)
 
             for reading in batch.readings:
                 topic = topic_for_reading(reading, prefix=topic_prefix)
@@ -104,12 +110,12 @@ def run_live_loop(manifest_sink: ManifestSink | None = None) -> None:
                 _flush_manifest_buffer(
                     manifest_buffer,
                     window_start,
-                    now_utc,
+                    tick_utc,
                     sim.run_id,
                     sim.source,
                     sink,
                 )
-                window_start = now_utc
+                window_start = tick_utc
                 last_flush_mono = tick_start_mono
 
             elapsed = time.monotonic() - tick_start_mono
@@ -120,7 +126,7 @@ def run_live_loop(manifest_sink: ManifestSink | None = None) -> None:
         _flush_manifest_buffer(
             manifest_buffer,
             window_start,
-            datetime.now(timezone.utc),
+            last_tick_utc or datetime.now(timezone.utc),
             sim.run_id,
             sim.source,
             sink,

@@ -73,6 +73,28 @@ class ManifestSink(Protocol):
         """Persist aggregated Ground-Truth Manifest entries."""
 
 
+def build_manifest_entries(
+    counts: dict[tuple[str, str], int],
+    run_id: str,
+    source: str,
+    window_start: datetime,
+    window_end: datetime,
+) -> list[ManifestEntry]:
+    """Convert aggregated (dirty_type, zone_id) counts into sorted ManifestEntry items."""
+    return [
+        ManifestEntry(
+            run_id=run_id,
+            source=source,
+            dirty_type=dirty_type,
+            zone_id=zone_id,
+            injected_count=count,
+            window_start=window_start,
+            window_end=window_end,
+        )
+        for (dirty_type, zone_id), count in sorted(counts.items())
+    ]
+
+
 class InMemoryManifestSink:
     """Collects Ground-Truth Manifest entries in memory for testing."""
 

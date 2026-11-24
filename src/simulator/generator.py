@@ -14,9 +14,9 @@ from src.simulator.catalog import (
     DEFAULT_DEVICES,
     DEFAULT_ZONES,
     DeviceSpec,
-    ManifestEntry,
     SimulationBatch,
     ZoneSpec,
+    build_manifest_entries,
 )
 
 _WIB_TZ = timezone(timedelta(hours=7))
@@ -34,6 +34,17 @@ _OUT_OF_RANGE_SAMPLES: dict[str, tuple[float, float]] = {
 def topic_for_reading(reading: dict[str, Any], prefix: str = "greenhouse/sensors") -> str:
     """Build hierarchical MQTT topic for a Telemetry Reading."""
     return f"{prefix}/{reading['zone_id']}/{reading['device_type']}/{reading['device_id']}"
+
+
+def next_tick_timestamp(
+    now_utc: datetime,
+    last_tick_utc: datetime | None,
+) -> datetime:
+    """Return a strictly increasing whole-second UTC timestamp to prevent sleep-jitter collisions."""
+    snapped = now_utc.astimezone(timezone.utc).replace(microsecond=0)
+    if last_tick_utc is not None and snapped <= last_tick_utc:
+        return last_tick_utc + timedelta(seconds=1)
+    return snapped
 
 
 @dataclass
@@ -100,17 +111,8 @@ class GreenhouseSimulator:
         ec_mid = (crop.ec_min + crop.ec_max) / 2.0
 
         if state.pump_on:
-            ph_step = 0.12 * dt_minutes
-            ec_step = 0.09 * dt_minutes
-            if abs(state.ph - ph_mid) <= ph_step:
-                state.ph = ph_mid
-            else:
-                state.ph += math.copysign(ph_step, ph_mid - state.ph)
-
-            if abs(state.ec_ms_cm - ec_mid) <= ec_step:
-                state.ec_ms_cm = ec_mid
-            else:
-                state.ec_ms_cm += math.copysign(ec_step, ec_mid - state.ec_ms_cm)
+            state.ph = self._step_toward(state.ph, ph_mid, 0.12 * dt_minutes)
+            state.ec_ms_cm = self._step_toward(state.ec_ms_cm, ec_mid, 0.09 * dt_minutes)
 
             ph_band_ok = abs(state.ph - ph_mid) <= 0.12 * (crop.ph_max - crop.ph_min)
             ec_band_ok = abs(state.ec_ms_cm - ec_mid) <= 0.12 * (crop.ec_max - crop.ec_min)
@@ -132,6 +134,12 @@ class GreenhouseSimulator:
                 state.dose_ml = round(10.0 * zone.drift_intensity, 2)
 
         return state
+
+    @staticmethod
+    def _step_toward(value: float, target: float, step: float) -> float:
+        if abs(value - target) <= step:
+            return target
+        return value + math.copysign(step, target - value)
 
     def _diurnal_environment(self, zone: ZoneSpec, ts_utc: datetime) -> dict[str, float]:
         crop = zone.crop
@@ -246,16 +254,11 @@ class GreenhouseSimulator:
                 key = (dirty_type, device.zone_id)
                 dirty_counts[key] = dirty_counts.get(key, 0) + 1
 
-        manifest_entries = [
-            ManifestEntry(
-                run_id=self.run_id,
-                source=self.source,
-                dirty_type=dirty_type,
-                zone_id=zone_id,
-                injected_count=count,
-                window_start=ts_utc,
-                window_end=ts_utc,
-            )
-            for (dirty_type, zone_id), count in sorted(dirty_counts.items())
-        ]
+        manifest_entries = build_manifest_entries(
+            dirty_counts,
+            run_id=self.run_id,
+            source=self.source,
+            window_start=ts_utc,
+            window_end=ts_utc,
+        )
         return SimulationBatch(readings=readings, manifest_entries=manifest_entries)
