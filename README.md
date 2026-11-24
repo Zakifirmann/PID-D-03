@@ -1,0 +1,145 @@
+# Smart Greenhouse Hydroponics — End-to-End Data Platform (`PID-C-XX`)
+
+Platform data *end-to-end* 100% lokal menggunakan Docker Compose untuk **Proyek Akhir Pengolahan dan Integrasi Data (PID) — Topik 3 Varian A (Greenhouse Hidroponik)**. Sistem memodelkan **4 `Zone`** (`BED-01` s.d. `BED-04`) dengan **4 `Crop`** dan **20 `Device`** simulasi, menyatukan jalur **streaming real-time** (Mosquitto MQTT → Bridge → Kafka KRaft → MongoDB & Spark Structured Streaming) serta jalur **batch analitik** (backfill 7 hari → Apache Airflow `LocalExecutor` → ETL Pandas + `Data Quality Audit` → Star Schema PostgreSQL → Grafana *auto-provisioned*).
+
+> **Catatan Identitas Kelompok:** Ganti nama direktori `PID-C-XX` dan nilai `GROUP_ID` pada `.env` sesuai nomor kelompok resmi dari dosen sebelum pengumpulan.
+
+---
+
+## Prasyarat
+
+- **Docker Engine** dan **Docker Compose v2** (`docker compose version`).
+- **RAM tersedia minimal ~6 GiB** (total pemakaian gabungan seluruh 11 container aktif terukur **`2,08–2,10 GiB`** dari target batas ADR-0001 `≤ ~5,0 GiB`, dengan `mem_limit` eksplisit pada setiap container).
+- **Python 3.11+** dengan virtual environment `.venv` lokal (opsional, untuk menjalankan pengujian otomatis `pytest` dan skrip *smoke test* Seam 3 di luar container).
+
+---
+
+## Menjalankan Sistem dari Nol
+
+1. Masuk ke direktori proyek dan salin templat environment (jangan pernah mengedit/mengisi kata sandi pribadi pada `.env.example` atau meng-commit `.env`):
+
+   ```bash
+   cd "Project Akhir/PID-C-XX"
+   cp .env.example .env
+   ```
+
+2. Bersihkan state lama (bila ada) lalu bangun dan nyalakan seluruh layanan dalam satu perintah:
+
+   ```bash
+   docker compose down -v
+   docker compose up --build -d
+   ```
+
+3. Pantau status container hingga seluruh layanan sehat (`healthy`/`running`) dan kontainer inisialisasi backfill (`pid-init-backfill`) selesai dengan kode keluar `0`:
+
+   ```bash
+   docker compose ps
+   ```
+
+   Saat boot bersih pertama:
+   - `mysql` menginisialisasi master data `greenhouse_master` (`4 Crop`, `4 Zone`, `20 Device`).
+   - `postgres` menginisialisasi dua database terpisah: `airflow` dan `greenhouse_dw` (Star Schema, tabel serving real-time `rt_*`, serta `dq_audit_summary`).
+   - `init-backfill` membangkitkan **7 hari data historis** (`1 pesan/menit` per `Device` = `204.520` dokumen mentah termasuk duplikat) beserta `Ground-Truth Manifest` ke MongoDB secara idempoten.
+   - `airflow` menjalankan migrasi metadata, membuka jeda DAG `greenhouse_hourly_etl`, lalu memicu `startup_initial_load` otomatis untuk mengisi Star Schema & `Data Quality Audit`.
+   - `simulator`, `bridge`, `mongo-consumer`, dan `spark-streaming` mengalirkan `Telemetry Reading` live (`~20 pesan/detik`), menghitung agregat 5/30 menit, menerbitkan `Alert`, mengakumulasi `Out-of-Range Duration`, serta mengevaluasi `Dosing Recommendation` 10 menit dengan penegakan `Cooldown`.
+
+---
+
+## Daftar Layanan, Port, & Kredensial Default
+
+Seluruh kredensial default didefinisikan melalui templat `.env.example` untuk eksekusi lokal:
+
+| Komponen / Layanan | Container | Port Host | Akses / Database | Kredensial Default (`.env.example`) |
+| --- | --- | --- | --- | --- |
+| **Grafana Dashboard** | `pid-grafana` | `3000` | `http://localhost:3000` | User: `admin` / Pass: `changeme_grafana` |
+| **Apache Airflow UI** | `pid-airflow` | `8080` | `http://localhost:8080` (`LocalExecutor`) | User: `admin` / Pass: `changeme_airflow` |
+| **PostgreSQL Warehouse** | `pid-postgres` | `5432` | DB `greenhouse_dw` | User: `dw_user` / Pass: `changeme_dw_pass` |
+| **PostgreSQL Airflow** | `pid-postgres` | `5432` | DB `airflow` | User: `airflow` / Pass: `changeme_airflow_db` |
+| **MySQL Master Data** | `pid-mysql` | `3306` | DB `greenhouse_master` | User: `pid_user` / Pass: `changeme_mysql_user` |
+| **MongoDB Raw Storage** | `pid-mongodb` | `27017` | DB `greenhouse_raw` (`authSource=admin`) | User: `root` / Pass: `changeme_mongo` |
+| **Mosquitto MQTT** | `pid-mosquitto` | `1883` | Topik `greenhouse/sensors/#` | Tanpa autentikasi (jaringan lokal) |
+| **Kafka (KRaft)** | `pid-kafka` | `9092` | `greenhouse.telemetry.raw`, `greenhouse.recommendations` | Plaintext lokal (`localhost:9092`) |
+
+### Dashboard Grafana (*Auto-Provisioned*)
+
+Tanpa konfigurasi manual di UI, Grafana langsung menyediakan datasource `greenhouse-dw-postgres` dan dua dashboard:
+1. **`Greenhouse Real-Time Monitor`** (*auto-refresh* 5 detik): status live 4 `Zone` + indikator warna ambang nutrisi & iklim `Crop`, grafik agregat window 5 & 30 menit, `Out-of-Range Duration`, tabel live `Alert`, serta tabel live `Dosing Recommendation` beserta status `Cooldown`.
+2. **`Greenhouse Historical Analytics & Data Quality`** (rentang `now-7d`): tren 7 hari dari `fact_zone_hourly`, peringkat `Zone` paling sering di luar kondisi optimal, grafik batang total `Dosing Recommendation` per `Zone` per hari, dan tabel rekonsiliasi `Data Quality Audit` (`backfill` vs `live`).
+
+---
+
+## Pengaturan Parameter Simulasi & `Cooldown`
+
+Ubah nilai pada berkas `.env` lokal sesuai kebutuhan demo atau pengujian:
+
+| Variabel | Default | Fungsi | Cara Terapkan Perubahan |
+| --- | --- | --- | --- |
+| `SIM_DIRTY_RATE` | `0.05` | Rasio `Dirty Data Injection` (5% terdistribusi pada `out_of_range`, `null_value`, `inconsistent_timestamp`, `duplicate_message`) | Ubah di `.env` (mis. `0.10`), lalu `docker compose up -d simulator` (untuk live) atau `docker compose down -v && docker compose up --build -d` (untuk backfill ulang) |
+| `COOLDOWN_MINUTES` | `15` | Durasi jeda `Cooldown` (menit) per `(zone_id, recommendation_type)` sebelum `Dosing Recommendation` sejenis boleh terbit ulang | Ubah di `.env` (mis. `2` untuk demo cepat), lalu `docker compose up -d spark-streaming airflow` |
+| `SIM_DEVICE_COUNT` | `20` | Jumlah total `Device` simulasi di 4 `Zone` | Ubah di `.env` bila menyesuaikan topologi |
+| `SIM_RATE_HZ` | `1.0` | Laju emisi live per `Device` (`1.0` pesan/detik = ~20 pesan/detik total) | Ubah di `.env`, lalu `docker compose up -d simulator` |
+| `SIM_BACKFILL_DAYS` | `7` | Jumlah hari historis yang dibangkitkan oleh `init-backfill` pada resolusi 1 pesan/menit per `Device` | Ubah di `.env` sebelum eksekusi `docker compose down -v && docker compose up --build -d` |
+
+---
+
+## Pengujian Otomatis (Seam 1, Seam 2, & Seam 3)
+
+Proyek menyediakan suite pengujian otomatis lengkap sebagai pembuktian ketahanan pipeline (lihat juga [tests/README.md](tests/README.md)):
+
+1. **Menjalankan seluruh suite `pytest` (Seam 1, Seam 2, & kontrak Seam 3/dokumentasi):**
+
+   ```bash
+   cd "Project Akhir/PID-C-XX"
+   .venv/bin/pytest tests/ -v
+   ```
+
+2. **Menjalankan *smoke test* otomatis end-to-end (Seam 3) pada stack yang sudah berjalan:**
+
+   ```bash
+   cd "Project Akhir/PID-C-XX"
+   ./scripts/smoke_test.sh
+   ```
+
+3. **Menjalankan verifikasi *cold boot* penuh dari nol + Audit RAM ADR-0001 + seluruh `pytest`:**
+
+   ```bash
+   cd "Project Akhir/PID-C-XX"
+   ./scripts/smoke_test.sh --clean-run --with-pytest
+   ```
+
+   Gunakan `./scripts/smoke_test.sh --help` untuk melihat seluruh opsi (`--timeout-seconds`, `--poll-interval-seconds`, `--max-ram-gib`).
+
+---
+
+## Struktur Direktori & Pengingat Berkas Pengumpulan W6
+
+```text
+PID-C-XX/
+├── .env.example                 # Templat variabel environment (tanpa kata sandi pribadi)
+├── .gitattributes               # Menjaga line ending LF untuk skrip *.sh
+├── .gitignore                   # Mengecualikan .env, .venv/, volume DB, cache, dan artefak sementara
+├── docker-compose.yml           # Definisi seluruh layanan 9 komponen + mem_limit ADR-0001
+├── README.md                    # Panduan menjalankan, kredensial, tuning, dan pengujian
+├── laporan.md                   # Laporan teknis final (7 bagian wajib + temuan berbasis data)
+├── scripts/smoke_test.sh        # Pembungkus Seam 3 smoke test + --clean-run + --with-pytest
+├── src/
+│   ├── simulator/               # Simulator diurnal 20 Device, Dirty Data Injection, & 7d backfill
+│   ├── mosquitto/               # Konfigurasi broker MQTT Mosquitto
+│   ├── bridge/                  # Bridge MQTT->Kafka & consumer Kafka->MongoDB raw
+│   ├── spark/                   # Spark Structured Streaming + evaluator Dosing Recommendation & Cooldown
+│   ├── etl/                     # Batch ETL Pandas, Data Quality Audit, & loader Star Schema
+│   ├── dags/                    # DAG Airflow greenhouse_hourly_etl (@hourly, LocalExecutor)
+│   ├── airflow/                 # Dockerfile & entrypoint Airflow (migrasi + startup trigger)
+│   ├── dashboard/grafana/       # Provisioning deklaratif datasource & 2 dashboard Grafana
+│   ├── sql/                     # Skema inisialisasi MySQL & PostgreSQL
+│   └── testing/                 # Modul Seam 3 end-to-end smoke test & RAM audit
+├── tests/                       # Suite pytest Seam 1, Seam 2, & kontrak Seam 3/dokumentasi
+└── refleksi/                    # Direktori refleksi individu anggota (W6)
+```
+
+### Pengingat Sisa Berkas Presentasi & Refleksi (W6)
+
+Sebelum pengumpulan final ke portal kelas/GitHub kelompok, pastikan kelompok melengkapi berkas non-kode berikut (seluruh artefak teknis, kode, dashboard, dan laporan teknis sudah lengkap):
+- `slides.pdf` — salindia presentasi proyek akhir.
+- `video-demo.mp4` atau `video-demo.link` — video demo berdurasi maksimal 5 menit sebagai cadangan bila demo langsung terkendala.
+- `refleksi/NIM_Nama.md` — satu berkas refleksi individu untuk setiap anggota kelompok di dalam folder `refleksi/`.

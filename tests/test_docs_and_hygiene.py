@@ -1,0 +1,137 @@
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(PROJECT_ROOT))
+
+from tests.test_grafana_dashboards import AVOID_TERMS
+
+
+def _assert_no_avoided_terms(text: str, source_name: str) -> None:
+    lowered = text.lower()
+    for avoided in AVOID_TERMS:
+        assert not re.search(rf"\b{re.escape(avoided)}\b", lowered), (
+            f"{source_name} contains avoided glossary term {avoided!r}"
+        )
+
+
+def test_project_readme_covers_setup_ports_testing_tuning_and_glossary() -> None:
+    readme = PROJECT_ROOT / "README.md"
+    assert readme.exists(), "Project Akhir/PID-C-XX/README.md must exist"
+    content = readme.read_text(encoding="utf-8")
+
+    required_tokens = (
+        "cp .env.example .env",
+        "docker compose down -v",
+        "docker compose up --build",
+        "3000",
+        "changeme_grafana",
+        "8080",
+        "changeme_airflow",
+        ".venv/bin/pytest tests/ -v",
+        "./scripts/smoke_test.sh",
+        "--clean-run",
+        "SIM_DIRTY_RATE",
+        "COOLDOWN_MINUTES",
+        "slides.pdf",
+        "video-demo",
+        "refleksi/",
+    )
+    for token in required_tokens:
+        assert token in content, f"README.md missing required token {token!r}"
+
+    _assert_no_avoided_terms(content, "README.md")
+
+
+def test_laporan_covers_seven_mandatory_sections_actual_data_and_glossary() -> None:
+    laporan = PROJECT_ROOT / "laporan.md"
+    assert laporan.exists(), "Project Akhir/PID-C-XX/laporan.md must exist"
+    content = laporan.read_text(encoding="utf-8")
+
+    expected_devices = [
+        f"BED-0{bed}-{suffix}"
+        for bed in (1, 2, 3, 4)
+        for suffix in ("NUT-1", "NUT-2", "CLM-1", "CLM-2", "PUMP-1")
+    ]
+    required_tokens = (
+        "Mosquitto",
+        "Kafka",
+        "Spark",
+        "MongoDB",
+        "MySQL",
+        "Airflow",
+        "PostgreSQL",
+        "Grafana",
+        "Simulator",
+        "device_id",
+        "device_type",
+        "zone_id",
+        "timestamp",
+        "data",
+        "dim_crop",
+        "dim_zone",
+        "dim_device",
+        "dim_time",
+        "fact_zone_hourly",
+        "fact_alert",
+        "fact_recommendation",
+        "dq_audit_summary",
+        "injected_count",
+        "detected_count",
+        "inconsistent_timestamp",
+        "out_of_range",
+        "null_value",
+        "duplicate_message",
+        "backfill",
+        "live",
+        "Dosing Recommendation",
+        "Cooldown",
+        "ph_down",
+        "ph_up",
+        "add_nutrient",
+        "add_water",
+        "rt_recommendations",
+        "rt_recommendation_cooldown",
+        "greenhouse.recommendations",
+        "REC-BED-04-ph_down-20261124T150919Z",
+        "BED-04",
+        "BED-01",
+        "161",
+        "1 pesan/detik",
+        "1 pesan/menit",
+        "AI generatif",
+        *expected_devices,
+    )
+    for token in required_tokens:
+        assert token in content, f"laporan.md missing required token {token!r}"
+
+    assert "3.020" in content or "3020" in content, "laporan.md must include actual BED-04 OOR duration"
+    assert "5.695" in content or "5695" in content, "laporan.md must include actual BED-04 alert count"
+    assert "22.298,5" in content or "22298.5" in content, "laporan.md must include actual daytime lux average"
+    _assert_no_avoided_terms(content, "laporan.md")
+
+
+def test_repo_hygiene_tracks_no_secrets_envs_venvs_or_db_volumes_and_enforces_lf() -> None:
+    tracked_raw = subprocess.check_output(
+        ["git", "-C", str(PROJECT_ROOT), "ls-files"],
+        text=True,
+    )
+    tracked_files = [line.strip() for line in tracked_raw.splitlines() if line.strip()]
+
+    assert ".gitattributes" in tracked_files
+    gitattributes = (PROJECT_ROOT / ".gitattributes").read_text(encoding="utf-8")
+    assert "*.sh text eol=lf" in gitattributes
+
+    forbidden_prefixes = (".venv/", "venv/", "data/", "logs/", "checkpoints/", ".pytest_cache/")
+    forbidden_suffixes = (".db", ".sqlite", ".sqlite3", ".log", ".pyc")
+    for rel_path in tracked_files:
+        assert rel_path != ".env", ".env must never be tracked in Git"
+        assert not rel_path.startswith(forbidden_prefixes), f"Forbidden tracked path: {rel_path}"
+        assert not rel_path.endswith(forbidden_suffixes), f"Forbidden tracked artifact: {rel_path}"
+        if rel_path.endswith(".sh"):
+            raw_bytes = (PROJECT_ROOT / rel_path).read_bytes()
+            assert b"\r\n" not in raw_bytes, f"Shell script {rel_path} must use LF line endings"
+
+    assert (PROJECT_ROOT / "refleksi").is_dir()
