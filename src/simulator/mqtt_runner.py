@@ -19,6 +19,7 @@ from src.simulator.generator import (
     next_tick_timestamp,
     topic_for_reading,
 )
+from src.simulator.mongo_sink import MongoManifestSink
 
 
 def _flush_manifest_buffer(
@@ -56,6 +57,14 @@ def _connect_mqtt_with_retry(host: str, port: int) -> mqtt.Client:
             delay = min(delay * 2.0, 5.0)
 
 
+def _resolve_manifest_sink(explicit_sink: ManifestSink | None) -> ManifestSink:
+    if explicit_sink is not None:
+        return explicit_sink
+    if os.getenv("MANIFEST_SINK", "").lower() != "stdout" and os.getenv("MONGO_HOST"):
+        return MongoManifestSink.from_env()
+    return StdoutManifestSink()
+
+
 def run_live_loop(manifest_sink: ManifestSink | None = None) -> None:
     """Publish live Telemetry Readings at SIM_RATE_HZ and flush manifest summaries."""
     mqtt_host = os.getenv("MQTT_HOST", "mosquitto")
@@ -65,7 +74,7 @@ def run_live_loop(manifest_sink: ManifestSink | None = None) -> None:
     dirty_rate = float(os.getenv("SIM_DIRTY_RATE", "0.05"))
     flush_interval_s = float(os.getenv("MANIFEST_FLUSH_SECONDS", "10.0"))
 
-    sink = manifest_sink or StdoutManifestSink()
+    sink = _resolve_manifest_sink(manifest_sink)
     sim = GreenhouseSimulator(dirty_rate=dirty_rate, source="live")
     client = _connect_mqtt_with_retry(mqtt_host, mqtt_port)
 
@@ -133,6 +142,9 @@ def run_live_loop(manifest_sink: ManifestSink | None = None) -> None:
         )
         client.loop_stop()
         client.disconnect()
+        close_fn = getattr(sink, "close", None)
+        if callable(close_fn):
+            close_fn()
 
 
 if __name__ == "__main__":
