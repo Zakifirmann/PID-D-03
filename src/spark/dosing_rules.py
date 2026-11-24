@@ -47,6 +47,13 @@ _DOSING_RULES: Tuple[_DosingRuleSpec, ...] = (
 )
 
 
+def normalize_utc(ts: datetime) -> datetime:
+    """Interpret naive datetimes as UTC and convert aware datetimes to UTC."""
+    if ts.tzinfo is None:
+        return ts.replace(tzinfo=timezone.utc)
+    return ts.astimezone(timezone.utc)
+
+
 @dataclass(frozen=True)
 class DosingRecommendation:
     """Traceable 10-minute rolling Dosing Recommendation targeting a Zone's pump Device."""
@@ -78,11 +85,11 @@ class DosingRecommendation:
             "threshold_min": self.threshold_min,
             "threshold_max": self.threshold_max,
             "sample_count": self.sample_count,
-            "window_start": self.window_start.astimezone(timezone.utc).isoformat(),
-            "window_end": self.window_end.astimezone(timezone.utc).isoformat(),
+            "window_start": normalize_utc(self.window_start).isoformat(),
+            "window_end": normalize_utc(self.window_end).isoformat(),
             "recommended_dose_ml": self.recommended_dose_ml,
-            "cooldown_until": self.cooldown_until.astimezone(timezone.utc).isoformat(),
-            "created_at": self.created_at.astimezone(timezone.utc).isoformat(),
+            "cooldown_until": normalize_utc(self.cooldown_until).isoformat(),
+            "created_at": normalize_utc(self.created_at).isoformat(),
         }
 
 
@@ -110,6 +117,7 @@ class InMemoryCooldownStore:
         self._state: Dict[Tuple[str, str], datetime] = {}
 
     def get_cooldown_until(self, zone_id: str, recommendation_type: str) -> Optional[datetime]:
+        """Return stored UTC Cooldown expiry timestamp for (zone_id, recommendation_type)."""
         return self._state.get((zone_id, recommendation_type))
 
     def set_cooldown_until(
@@ -118,13 +126,8 @@ class InMemoryCooldownStore:
         recommendation_type: str,
         cooldown_until: datetime,
     ) -> None:
-        self._state[(zone_id, recommendation_type)] = cooldown_until.astimezone(timezone.utc)
-
-
-def _normalize_utc(ts: datetime) -> datetime:
-    if ts.tzinfo is None:
-        return ts.replace(tzinfo=timezone.utc)
-    return ts.astimezone(timezone.utc)
+        """Store UTC Cooldown expiry timestamp for (zone_id, recommendation_type)."""
+        self._state[(zone_id, recommendation_type)] = normalize_utc(cooldown_until)
 
 
 def _compute_dose_ml(deviation: float, rule: _DosingRuleSpec) -> float:
@@ -134,7 +137,7 @@ def _compute_dose_ml(deviation: float, rule: _DosingRuleSpec) -> float:
 
 
 def _build_rec_id(zone_id: str, recommendation_type: str, window_end: datetime) -> str:
-    stamp = window_end.astimezone(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    stamp = normalize_utc(window_end).strftime("%Y%m%dT%H%M%SZ")
     return f"REC-{zone_id}-{recommendation_type}-{stamp}"
 
 
@@ -148,6 +151,7 @@ def _evaluate_zone_rule(
     window_end: datetime,
     cooldown_minutes: int,
     cooldown_store: CooldownStore,
+    commit_cooldown: bool = True,
 ) -> Optional[DosingRecommendation]:
     values = [
         float(reading.metrics[rule.metric_name])
@@ -171,11 +175,12 @@ def _evaluate_zone_rule(
         return None
 
     active_until = cooldown_store.get_cooldown_until(zone_id, rec_type)
-    if active_until is not None and window_end < _normalize_utc(active_until):
+    if active_until is not None and window_end < normalize_utc(active_until):
         return None
 
     cooldown_until = window_end + timedelta(minutes=cooldown_minutes)
-    cooldown_store.set_cooldown_until(zone_id, rec_type, cooldown_until)
+    if commit_cooldown:
+        cooldown_store.set_cooldown_until(zone_id, rec_type, cooldown_until)
 
     return DosingRecommendation(
         rec_id=_build_rec_id(zone_id, rec_type, window_end),
@@ -195,6 +200,19 @@ def _evaluate_zone_rule(
     )
 
 
+def commit_recommendation_cooldowns(
+    recommendations: Sequence[DosingRecommendation],
+    cooldown_store: CooldownStore,
+) -> None:
+    """Persist Cooldown expiry windows only after downstream sinks succeed."""
+    for rec in recommendations:
+        cooldown_store.set_cooldown_until(
+            rec.zone_id,
+            rec.recommendation_type,
+            rec.cooldown_until,
+        )
+
+
 def evaluate_dosing_recommendations(
     readings: Iterable[CleanedReading],
     thresholds_by_zone: Dict[str, CropThresholds],
@@ -203,13 +221,14 @@ def evaluate_dosing_recommendations(
     window_minutes: int = 10,
     cooldown_minutes: int = 15,
     pump_devices_by_zone: Optional[Dict[str, str]] = None,
+    commit_cooldown: bool = True,
 ) -> List[DosingRecommendation]:
     """Evaluate 10-minute rolling nutrient readings against Crop thresholds with Cooldown."""
     reading_list = [r for r in readings if r.device_type == "nutrient"]
     if not reading_list:
         return []
 
-    window_end = _normalize_utc(
+    window_end = normalize_utc(
         now_utc if now_utc is not None else max(r.event_time_utc for r in reading_list)
     )
     window_start = window_end - timedelta(minutes=window_minutes)
@@ -217,7 +236,7 @@ def evaluate_dosing_recommendations(
 
     by_zone: Dict[str, List[CleanedReading]] = {}
     for reading in reading_list:
-        event_ts = _normalize_utc(reading.event_time_utc)
+        event_ts = normalize_utc(reading.event_time_utc)
         if window_start <= event_ts <= window_end:
             by_zone.setdefault(reading.zone_id, []).append(reading)
 
@@ -238,6 +257,7 @@ def evaluate_dosing_recommendations(
                 window_end=window_end,
                 cooldown_minutes=cooldown_minutes,
                 cooldown_store=cooldown_store,
+                commit_cooldown=commit_cooldown,
             )
             if rec is not None:
                 recommendations.append(rec)

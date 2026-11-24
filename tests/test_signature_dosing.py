@@ -271,21 +271,31 @@ def test_compose_gitattributes_and_spark_requirements_match_ticket_05_contract()
     assert "kafka-python-ng" in reqs_text
 
 
-def test_postgres_cooldown_store_pump_lookup_and_recommendations_upsert(monkeypatch) -> None:
+def _load_env() -> dict:
     from dotenv import dotenv_values
+
+    return {
+        **dotenv_values(PROJECT_ROOT / ".env.example"),
+        **dotenv_values(PROJECT_ROOT / ".env"),
+    }
+
+
+def test_postgres_cooldown_store_pump_lookup_and_recommendations_upsert(monkeypatch) -> None:
     import psycopg2
 
     from src.spark.db import CropThresholdRepository, PostgresCooldownStore, PostgresServingSink
     from src.spark.dosing_rules import DosingRecommendation
 
-    env_vals = dotenv_values(PROJECT_ROOT / ".env")
+    env_vals = _load_env()
+    mysql_port = int(str(env_vals.get("MYSQL_PORT", "3306")))
+    pg_port = int(str(env_vals.get("WAREHOUSE_PORT", "5432")))
     monkeypatch.setenv("MYSQL_HOST", "127.0.0.1")
-    monkeypatch.setenv("MYSQL_PORT", "3306")
+    monkeypatch.setenv("MYSQL_PORT", str(mysql_port))
     monkeypatch.setenv("MYSQL_USER", str(env_vals.get("MYSQL_USER", "pid_user")))
     monkeypatch.setenv("MYSQL_PASSWORD", str(env_vals.get("MYSQL_PASSWORD", "changeme_mysql_user")))
     monkeypatch.setenv("MYSQL_DATABASE", str(env_vals.get("MYSQL_DATABASE", "greenhouse_master")))
     monkeypatch.setenv("WAREHOUSE_HOST", "127.0.0.1")
-    monkeypatch.setenv("WAREHOUSE_PORT", "5432")
+    monkeypatch.setenv("WAREHOUSE_PORT", str(pg_port))
     monkeypatch.setenv("WAREHOUSE_DB", str(env_vals.get("WAREHOUSE_DB", "greenhouse_dw")))
     monkeypatch.setenv("WAREHOUSE_USER", str(env_vals.get("WAREHOUSE_USER", "dw_user")))
     monkeypatch.setenv("WAREHOUSE_PASSWORD", str(env_vals.get("WAREHOUSE_PASSWORD", "changeme_dw_pass")))
@@ -311,7 +321,7 @@ def test_postgres_cooldown_store_pump_lookup_and_recommendations_upsert(monkeypa
 
     conn = psycopg2.connect(
         host="127.0.0.1",
-        port=5432,
+        port=pg_port,
         dbname=str(env_vals.get("WAREHOUSE_DB", "greenhouse_dw")),
         user=str(env_vals.get("WAREHOUSE_USER", "dw_user")),
         password=str(env_vals.get("WAREHOUSE_PASSWORD", "changeme_dw_pass")),
@@ -350,23 +360,119 @@ def test_postgres_cooldown_store_pump_lookup_and_recommendations_upsert(monkeypa
             row = cur.fetchone()
             assert row == ("TEST-PUMP-1", "ph_down", "ph", 5)
     finally:
-        with conn.cursor() as cur:
-            cur.execute("DELETE FROM rt_recommendations WHERE rec_id = %s", (test_rec_id,))
-            cur.execute("DELETE FROM rt_recommendation_cooldown WHERE zone_id = %s", (test_zone,))
-        conn.commit()
-        conn.close()
-        sink.close()
-        sink2.close()
+        try:
+            with conn.cursor() as cur:
+                cur.execute("DELETE FROM rt_recommendations WHERE rec_id = %s", (test_rec_id,))
+                cur.execute("DELETE FROM rt_recommendation_cooldown WHERE zone_id = %s", (test_zone,))
+            conn.commit()
+        finally:
+            conn.close()
+            sink.close()
+            sink2.close()
+
+
+def test_deferred_cooldown_commit_naive_utc_and_kafka_publish_verification() -> None:
+    import json
+    import pytest
+
+    from src.spark.dosing_rules import (
+        InMemoryCooldownStore,
+        commit_recommendation_cooldowns,
+        evaluate_dosing_recommendations,
+    )
+    from src.spark.kafka_sink import publish_recommendations
+
+    naive_now = datetime(2026, 11, 24, 12, 0, 0)
+    thresholds = _make_thresholds()
+    store = InMemoryCooldownStore()
+    readings = [_nutrient_reading("BED-01", naive_now - timedelta(minutes=1), ph=7.0, ec=1.5)]
+
+    # 1) When commit_cooldown=False and downstream sinks fail, retry still re-evaluates the recommendation
+    first_try = evaluate_dosing_recommendations(
+        readings,
+        thresholds,
+        store,
+        now_utc=naive_now,
+        commit_cooldown=False,
+    )
+    assert len(first_try) == 1
+    assert first_try[0].to_dict()["created_at"].endswith("+00:00")
+    assert store.get_cooldown_until("BED-01", "ph_down") is None
+
+    retry_after_failure = evaluate_dosing_recommendations(
+        readings,
+        thresholds,
+        store,
+        now_utc=naive_now,
+        commit_cooldown=False,
+    )
+    assert len(retry_after_failure) == 1
+
+    # 2) Once committed, subsequent ticks within Cooldown are suppressed
+    commit_recommendation_cooldowns(retry_after_failure, store)
+    assert store.get_cooldown_until("BED-01", "ph_down") == datetime(
+        2026, 11, 24, 12, 15, 0, tzinfo=timezone.utc
+    )
+    suppressed = evaluate_dosing_recommendations(
+        readings,
+        thresholds,
+        store,
+        now_utc=naive_now + timedelta(minutes=5),
+        commit_cooldown=False,
+    )
+    assert suppressed == []
+
+    # 3) Kafka publisher forwards key + 14-field JSON and awaits every future.get()
+    class _FakeFuture:
+        def __init__(self, exc=None) -> None:
+            self.exc = exc
+            self.waited_timeout = None
+
+        def get(self, timeout=None):
+            self.waited_timeout = timeout
+            if self.exc is not None:
+                raise self.exc
+            return None
+
+    class _FakeProducer:
+        def __init__(self, fail_send: bool = False) -> None:
+            self.sent = []
+            self.flushed_timeout = None
+            self.futures = []
+            self.fail_send = fail_send
+
+        def send(self, topic: str, key: bytes, value: bytes):
+            self.sent.append((topic, key, value))
+            future = _FakeFuture(RuntimeError("broker timeout") if self.fail_send else None)
+            self.futures.append(future)
+            return future
+
+        def flush(self, timeout=None) -> None:
+            self.flushed_timeout = timeout
+
+    ok_producer = _FakeProducer()
+    publish_recommendations(ok_producer, "greenhouse.recommendations", retry_after_failure)
+    assert len(ok_producer.sent) == 1
+    topic, key, raw_val = ok_producer.sent[0]
+    assert topic == "greenhouse.recommendations"
+    assert key == b"BED-01"
+    decoded = json.loads(raw_val.decode("utf-8"))
+    assert decoded["rec_id"] == retry_after_failure[0].rec_id
+    assert ok_producer.flushed_timeout == 5.0
+    assert ok_producer.futures[0].waited_timeout == 5.0
+
+    failing_producer = _FakeProducer(fail_send=True)
+    with pytest.raises(RuntimeError, match="broker timeout"):
+        publish_recommendations(failing_producer, "greenhouse.recommendations", retry_after_failure)
 
 
 def test_live_postgres_contains_traceable_dosing_recommendations_and_cooldowns() -> None:
-    from dotenv import dotenv_values
     import psycopg2
 
-    env_vals = dotenv_values(PROJECT_ROOT / ".env")
+    env_vals = _load_env()
     conn = psycopg2.connect(
         host="127.0.0.1",
-        port=5432,
+        port=int(str(env_vals.get("WAREHOUSE_PORT", "5432"))),
         dbname=str(env_vals.get("WAREHOUSE_DB", "greenhouse_dw")),
         user=str(env_vals.get("WAREHOUSE_USER", "dw_user")),
         password=str(env_vals.get("WAREHOUSE_PASSWORD", "changeme_dw_pass")),

@@ -13,7 +13,11 @@ from src.spark.db import (
     PostgresCooldownStore,
     PostgresServingSink,
 )
-from src.spark.dosing_rules import DosingRecommendation, evaluate_dosing_recommendations
+from src.spark.dosing_rules import (
+    commit_recommendation_cooldowns,
+    evaluate_dosing_recommendations,
+)
+from src.spark.kafka_sink import build_kafka_producer, publish_recommendations
 from src.spark.processor import (
     CleanedReading,
     RollingWindowStore,
@@ -34,43 +38,6 @@ def build_spark_session() -> SparkSession:
     )
     spark.sparkContext.setLogLevel("WARN")
     return spark
-
-
-def _recommendation_partition(zone_id: str, num_partitions: int = 3) -> int:
-    """Distribute BED-01..BED-04 deterministically across Kafka recommendation partitions."""
-    if zone_id.startswith("BED-"):
-        suffix = zone_id[len("BED-"):]
-        if suffix.isdigit():
-            return (int(suffix) - 1) % num_partitions
-    return sum(zone_id.encode("utf-8")) % num_partitions
-
-
-def _build_kafka_producer(bootstrap_servers: str) -> Any:
-    from kafka import KafkaProducer
-
-    return KafkaProducer(
-        bootstrap_servers=[s.strip() for s in bootstrap_servers.split(",") if s.strip()],
-        acks="all",
-        retries=3,
-    )
-
-
-def _publish_recommendations(
-    producer: Any,
-    topic: str,
-    recommendations: List[DosingRecommendation],
-) -> None:
-    if not recommendations:
-        return
-    for rec in recommendations:
-        encoded = json.dumps(rec.to_dict()).encode("utf-8")
-        producer.send(
-            topic,
-            key=rec.zone_id.encode("utf-8"),
-            value=encoded,
-            partition=_recommendation_partition(rec.zone_id),
-        )
-    producer.flush(timeout=5)
 
 
 def _parse_batch_readings(batch_df: Any) -> List[CleanedReading]:
@@ -105,7 +72,7 @@ def main() -> None:
     threshold_repo = CropThresholdRepository(ttl_seconds=30.0)
     serving_sink = PostgresServingSink()
     cooldown_store = PostgresCooldownStore(serving_sink)
-    rec_producer = _build_kafka_producer(kafka_bootstrap)
+    rec_producer = build_kafka_producer(kafka_bootstrap)
     window_store = RollingWindowStore(retention_minutes=60)
 
     # Warm MySQL threshold and pump Device lookups before starting the streaming loop.
@@ -172,17 +139,20 @@ def main() -> None:
             window_minutes=10,
             cooldown_minutes=cooldown_minutes,
             pump_devices_by_zone=pump_devices,
+            commit_cooldown=False,
         )
 
         serving_sink.upsert_zone_aggregates(aggregates)
         serving_sink.upsert_alerts(alerts)
         serving_sink.upsert_out_of_range_minutes(oor_rows)
         serving_sink.upsert_recommendations(recommendations)
-        _publish_recommendations(
+        publish_recommendations(
             rec_producer,
             kafka_recommendations_topic,
             recommendations,
         )
+        # Persist Cooldown only after PostgreSQL upsert and Kafka delivery succeed so retries stay idempotent.
+        commit_recommendation_cooldowns(recommendations, cooldown_store)
 
         print(
             f"Spark batch epoch={epoch_id}: cleaned={len(cleaned_batch)} "

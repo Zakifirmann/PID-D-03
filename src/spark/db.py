@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime
 import os
 import time
 from typing import Any, Callable, Dict, List, Optional, Tuple, TypeVar
@@ -11,7 +11,7 @@ import psycopg2
 from psycopg2.extras import execute_values
 import pymysql
 
-from src.spark.dosing_rules import DosingRecommendation
+from src.spark.dosing_rules import DosingRecommendation, normalize_utc
 from src.spark.processor import (
     AlertEvent,
     CropThresholds,
@@ -138,7 +138,7 @@ class CropThresholdRepository:
         label: str,
     ) -> Tuple[Dict[str, T], float]:
         now_mono = self._clock()
-        if not cache:
+        if last_loaded == 0.0:
             loaded = _retry_until_ready(f"MySQL {self._host}:{self._port} ({label})", fetch_fn)
             return loaded, now_mono
         if (now_mono - last_loaded) >= self.ttl_seconds:
@@ -201,29 +201,40 @@ class PostgresServingSink:
         )
         return self._conn
 
-    def fetch_one(self, sql: str, params: Tuple[Any, ...]) -> Optional[Tuple[Any, ...]]:
-        """Execute a parameterized SELECT query and return the first row if present."""
+    def _reset_connection(self, conn: Any) -> None:
+        try:
+            conn.rollback()
+        except Exception:
+            pass
+        try:
+            conn.close()
+        except Exception:
+            pass
+        self._conn = None
+
+    def _with_cursor(self, op: Callable[[Any], T]) -> T:
         conn = self._ensure_connection()
         try:
             with conn.cursor() as cur:
-                cur.execute(sql, params)
-                return cur.fetchone()
+                result = op(cur)
+            conn.commit()
+            return result
         except Exception:
-            conn.rollback()
-            self._conn = None
+            self._reset_connection(conn)
             raise
+
+    def fetch_one(self, sql: str, params: Tuple[Any, ...]) -> Optional[Tuple[Any, ...]]:
+        """Execute a parameterized SELECT query and return the first row if present."""
+
+        def _op(cur: Any) -> Optional[Tuple[Any, ...]]:
+            cur.execute(sql, params)
+            return cur.fetchone()
+
+        return self._with_cursor(_op)
 
     def execute(self, sql: str, params: Tuple[Any, ...]) -> None:
         """Execute a single parameterized write statement and commit immediately."""
-        conn = self._ensure_connection()
-        try:
-            with conn.cursor() as cur:
-                cur.execute(sql, params)
-            conn.commit()
-        except Exception:
-            conn.rollback()
-            self._conn = None
-            raise
+        self._with_cursor(lambda cur: cur.execute(sql, params))
 
     def _execute_upsert(
         self,
@@ -233,15 +244,9 @@ class PostgresServingSink:
     ) -> None:
         if not values:
             return
-        conn = self._ensure_connection()
-        try:
-            with conn.cursor() as cur:
-                execute_values(cur, sql, values, template=template, page_size=200)
-            conn.commit()
-        except Exception:
-            conn.rollback()
-            self._conn = None
-            raise
+        self._with_cursor(
+            lambda cur: execute_values(cur, sql, values, template=template, page_size=200)
+        )
 
     def upsert_zone_aggregates(self, aggregates: List[ZoneWindowAggregate]) -> None:
         sql = """
@@ -385,10 +390,7 @@ class PostgresCooldownStore:
         )
         if row is None or row[0] is None:
             return None
-        ts = row[0]
-        if ts.tzinfo is None:
-            return ts.replace(tzinfo=timezone.utc)
-        return ts.astimezone(timezone.utc)
+        return normalize_utc(row[0])
 
     def set_cooldown_until(
         self,
@@ -406,5 +408,5 @@ class PostgresCooldownStore:
                 cooldown_until = EXCLUDED.cooldown_until,
                 updated_at = NOW()
             """,
-            (zone_id, recommendation_type, cooldown_until.astimezone(timezone.utc)),
+            (zone_id, recommendation_type, normalize_utc(cooldown_until)),
         )
