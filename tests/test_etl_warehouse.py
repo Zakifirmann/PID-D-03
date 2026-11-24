@@ -1,0 +1,421 @@
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+import sys
+from typing import Any
+
+import pandas as pd
+
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(PROJECT_ROOT))
+
+
+def _reading(
+    device_id: str,
+    device_type: str,
+    zone_id: str,
+    ts: Any,
+    data: dict[str, Any],
+    source: str = "backfill",
+) -> dict[str, Any]:
+    return {
+        "device_id": device_id,
+        "device_type": device_type,
+        "zone_id": zone_id,
+        "timestamp": ts,
+        "data": data,
+        "source": source,
+    }
+
+
+def test_clean_raw_readings_handles_all_four_dirty_types_and_isolates_sources() -> None:
+    from src.etl.cleaning import clean_raw_readings, reconcile_dq_audit
+
+    base_hour = datetime(2026, 11, 20, 10, 0, 0, tzinfo=timezone.utc)
+    wib_ts = (base_hour + timedelta(minutes=1)).astimezone(timezone(timedelta(hours=7))).isoformat()
+    epoch_s = int((base_hour + timedelta(minutes=2)).timestamp())
+    epoch_ms = int((base_hour + timedelta(minutes=3)).timestamp() * 1000)
+
+    backfill_docs = [
+        # 3 clean nutrient rows in (BED-01, hour 10) establishing exact medians:
+        # ph: [5.8, 6.0, 6.4] -> median 6.0; ec_ms_cm: [1.4, 1.5, 1.7] -> median 1.5; water_temp_c: [20.0, 21.0, 22.0] -> median 21.0
+        _reading("BED-01-NUT-1", "nutrient", "BED-01", "2026-11-20T10:00:00Z", {"ph": 5.8, "ec_ms_cm": 1.4, "water_temp_c": 20.0}),
+        _reading("BED-01-NUT-1", "nutrient", "BED-01", wib_ts, {"ph": 6.0, "ec_ms_cm": 1.5, "water_temp_c": 21.0}),
+        _reading("BED-01-NUT-1", "nutrient", "BED-01", epoch_s, {"ph": 6.4, "ec_ms_cm": 1.7, "water_temp_c": 22.0}),
+        # Duplicate of epoch_s reading (same device_id, normalized_ts_utc, device_type) -> dropped
+        _reading("BED-01-NUT-1", "nutrient", "BED-01", epoch_s, {"ph": 6.4, "ec_ms_cm": 1.7, "water_temp_c": 22.0}),
+        # Out-of-range reading (ph=15.2) -> quarantined, must NOT affect median or clean rows
+        _reading("BED-01-NUT-2", "nutrient", "BED-01", epoch_ms, {"ph": 15.2, "ec_ms_cm": 1.6, "water_temp_c": 21.0}),
+        # Partial null reading (ph is None) -> imputed with (BED-01, hour 10) median 6.0
+        _reading("BED-01-NUT-1", "nutrient", "BED-01", "2026-11-20T10:04:00Z", {"ph": None, "ec_ms_cm": 1.55, "water_temp_c": 21.5}),
+        # All-null reading -> quarantined
+        _reading("BED-01-NUT-2", "nutrient", "BED-01", "2026-11-20T10:05:00Z", {"ph": None, "ec_ms_cm": None, "water_temp_c": None}),
+        # Climate reading in different hour (hour 11) + partial null in hour 11 -> uses hour 11 median (25.0), not hour 10
+        _reading("BED-01-CLM-1", "climate", "BED-01", "2026-11-20T11:00:00Z", {"air_temp_c": 24.0, "humidity_pct": 60.0, "light_lux": 12000.0}),
+        _reading("BED-01-CLM-2", "climate", "BED-01", "2026-11-20T11:01:00Z", {"air_temp_c": 26.0, "humidity_pct": 62.0, "light_lux": 14000.0}),
+        _reading("BED-01-CLM-1", "climate", "BED-01", "2026-11-20T11:02:00Z", {"air_temp_c": None, "humidity_pct": 61.0, "light_lux": 13000.0}),
+        # Pump reading with epoch_ms timestamp
+        _reading("BED-01-PUMP-1", "pump", "BED-01", "2026-11-20T10:06:00Z", {"pump_on": True, "dose_ml": 12.5}),
+    ]
+
+    cleaned_df, detected, quarantined = clean_raw_readings(backfill_docs, source="backfill")
+
+    # Expect: 11 raw - 1 duplicate - 1 out_of_range - 1 all_null = 8 clean rows
+    assert len(cleaned_df) == 8
+    assert quarantined == 2
+    assert detected == {
+        "inconsistent_timestamp": 4,  # wib_ts + epoch_s + duplicate epoch_s + epoch_ms
+        "duplicate_message": 1,
+        "out_of_range": 1,
+        "null_value": 3,  # partial nutrient + all-null nutrient + partial climate
+    }
+
+    # Verify timestamps normalized to UTC ISO-8601
+    assert all(ts.endswith("Z") for ts in cleaned_df["normalized_ts_iso"])
+    assert pd.api.types.is_datetime64_any_dtype(cleaned_df["normalized_ts_utc"])
+
+    # Verify partial null imputation used local (zone_id, hour) median
+    imputed_nut = cleaned_df[
+        (cleaned_df["device_id"] == "BED-01-NUT-1")
+        & (cleaned_df["normalized_ts_iso"] == "2026-11-20T10:04:00Z")
+    ].iloc[0]
+    assert imputed_nut["ph"] == 6.0
+
+    imputed_clm = cleaned_df[
+        (cleaned_df["device_id"] == "BED-01-CLM-1")
+        & (cleaned_df["normalized_ts_iso"] == "2026-11-20T11:02:00Z")
+    ].iloc[0]
+    assert imputed_clm["air_temp_c"] == 25.0
+
+    # Verify out-of-range row was quarantined (not clipped)
+    assert cleaned_df[cleaned_df["normalized_ts_iso"] == "2026-11-20T10:03:00Z"].empty
+
+    # Verify DQ Audit reconciliation separates backfill vs live strictly
+    manifest_docs = [
+        {"run_id": "bf-run-1", "source": "backfill", "dirty_type": "inconsistent_timestamp", "zone_id": "BED-01", "injected_count": 4},
+        {"run_id": "bf-run-1", "source": "backfill", "dirty_type": "duplicate_message", "zone_id": "BED-01", "injected_count": 1},
+        {"run_id": "bf-run-1", "source": "backfill", "dirty_type": "out_of_range", "zone_id": "BED-01", "injected_count": 1},
+        {"run_id": "bf-run-1", "source": "backfill", "dirty_type": "null_value", "zone_id": "BED-01", "injected_count": 3},
+        # Live manifest entries that MUST NOT pollute backfill audit
+        {"run_id": "live-run-99", "source": "live", "dirty_type": "null_value", "zone_id": "BED-01", "injected_count": 50},
+    ]
+
+    bf_audit = reconcile_dq_audit(manifest_docs, detected, source="backfill")
+    assert len(bf_audit) == 4
+    by_type = {row.dirty_type: row for row in bf_audit}
+    assert by_type["inconsistent_timestamp"].run_id == "bf-run-1"
+    assert by_type["inconsistent_timestamp"].injected_count == 4
+    assert by_type["inconsistent_timestamp"].detected_count == 4
+    assert by_type["inconsistent_timestamp"].detection_rate_pct == 100.0
+    assert by_type["null_value"].injected_count == 3
+    assert by_type["null_value"].detected_count == 3
+    assert by_type["null_value"].detection_rate_pct == 100.0
+    assert all(row.source == "backfill" for row in bf_audit)
+
+    live_audit = reconcile_dq_audit(
+        manifest_docs,
+        {"inconsistent_timestamp": 0, "duplicate_message": 0, "out_of_range": 0, "null_value": 50},
+        source="live",
+    )
+    live_by_type = {row.dirty_type: row for row in live_audit}
+    assert live_by_type["null_value"].injected_count == 50
+    assert live_by_type["null_value"].detected_count == 50
+    assert live_by_type["inconsistent_timestamp"].injected_count == 0
+    assert all(row.source == "live" for row in live_audit)
+
+
+def _sample_catalog():
+    from src.etl.models import MasterCatalog, MasterCrop, MasterDevice, MasterZone
+
+    installed = datetime(2026, 11, 1, 0, 0, 0, tzinfo=timezone.utc)
+    crops = (
+        MasterCrop("LETTUCE", "Selada (Lettuce)", 5.5, 6.5, 1.2, 1.8, 18.0, 24.0, 18.0, 26.0, 55.0, 75.0),
+        MasterCrop("BOK_CHOY", "Pakcoy (Bok Choy)", 6.0, 7.0, 1.5, 2.2, 18.0, 25.0, 20.0, 28.0, 55.0, 80.0),
+    )
+    zones = (
+        MasterZone("BED-01", "Hydroponic Bed 01 - Selada", "LETTUCE", 250.0),
+        MasterZone("BED-02", "Hydroponic Bed 02 - Pakcoy", "BOK_CHOY", 250.0),
+    )
+    devices = (
+        MasterDevice("BED-01-NUT-1", "nutrient", "BED-01", installed),
+        MasterDevice("BED-01-CLM-1", "climate", "BED-01", installed),
+        MasterDevice("BED-01-PUMP-1", "pump", "BED-01", installed),
+        MasterDevice("BED-02-NUT-1", "nutrient", "BED-02", installed),
+        MasterDevice("BED-02-CLM-1", "climate", "BED-02", installed),
+        MasterDevice("BED-02-PUMP-1", "pump", "BED-02", installed),
+    )
+    return MasterCatalog(crops=crops, zones=zones, devices=devices)
+
+
+def test_build_star_schema_bundle_reuses_shared_rules_cooldown_and_hourly_oor() -> None:
+    from src.etl.cleaning import clean_raw_readings
+    from src.etl.transform import build_star_schema_bundle
+
+    catalog = _sample_catalog()
+    raw_docs = [
+        # BED-01 high pH across 20 minutes -> 5 out-of-range minutes, 2 ph_down recommendations (at :00 and :15 due to 15m Cooldown)
+        _reading("BED-01-NUT-1", "nutrient", "BED-01", "2026-11-20T10:00:00Z", {"ph": 6.8, "ec_ms_cm": 1.5, "water_temp_c": 21.0}),
+        _reading("BED-01-NUT-1", "nutrient", "BED-01", "2026-11-20T10:05:00Z", {"ph": 6.8, "ec_ms_cm": 1.5, "water_temp_c": 21.0}),
+        _reading("BED-01-NUT-1", "nutrient", "BED-01", "2026-11-20T10:10:00Z", {"ph": 6.8, "ec_ms_cm": 1.5, "water_temp_c": 21.0}),
+        _reading("BED-01-NUT-1", "nutrient", "BED-01", "2026-11-20T10:15:00Z", {"ph": 6.8, "ec_ms_cm": 1.5, "water_temp_c": 21.0}),
+        _reading("BED-01-NUT-1", "nutrient", "BED-01", "2026-11-20T10:20:00Z", {"ph": 6.8, "ec_ms_cm": 1.5, "water_temp_c": 21.0}),
+        _reading("BED-01-CLM-1", "climate", "BED-01", "2026-11-20T10:00:00Z", {"air_temp_c": 22.0, "humidity_pct": 65.0, "light_lux": 20000.0}),
+        # Two pump ticks in minute :01 (max dose_ml = 12.0) + one tick in :02 (8.0) -> 2 active minutes, 20.0 ml total
+        _reading("BED-01-PUMP-1", "pump", "BED-01", "2026-11-20T10:01:00Z", {"pump_on": True, "dose_ml": 12.0}),
+        _reading("BED-01-PUMP-1", "pump", "BED-01", "2026-11-20T10:01:30Z", {"pump_on": True, "dose_ml": 12.0}),
+        _reading("BED-01-PUMP-1", "pump", "BED-01", "2026-11-20T10:02:00Z", {"pump_on": True, "dose_ml": 8.0}),
+        # BED-02 healthy
+        _reading("BED-02-NUT-1", "nutrient", "BED-02", "2026-11-20T10:00:00Z", {"ph": 6.5, "ec_ms_cm": 1.8, "water_temp_c": 21.5}),
+    ]
+    cleaned_df, _, _ = clean_raw_readings(raw_docs, source="backfill")
+    bundle = build_star_schema_bundle(cleaned_df, catalog, cooldown_minutes=15)
+
+    assert len(bundle.dim_time_rows) == 1
+    assert bundle.dim_time_rows[0]["time_key"] == 2026112010
+    assert bundle.dim_time_rows[0]["is_daytime"] is True
+
+    # Shared evaluator emits 2 ph_down recommendations respecting 15m Cooldown
+    assert len(bundle.recommendations) == 2
+    assert [r.recommendation_type for r in bundle.recommendations] == ["ph_down", "ph_down"]
+    assert bundle.recommendations[0].pump_device_id == "BED-01-PUMP-1"
+    assert bundle.recommendations[0].cooldown_until == datetime(2026, 11, 20, 10, 15, 0, tzinfo=timezone.utc)
+    assert bundle.recommendations[1].window_end == datetime(2026, 11, 20, 10, 15, 0, tzinfo=timezone.utc)
+
+    # Shared Alert evaluator catches the 5 high-pH readings in BED-01 and none in BED-02
+    assert len(bundle.alerts) == 5
+    assert all(a.zone_id == "BED-01" and a.metric_name == "ph" for a in bundle.alerts)
+
+    facts_by_zone = {f.zone_id: f for f in bundle.hourly_facts}
+    bed1 = facts_by_zone["BED-01"]
+    assert bed1.time_key == 2026112010
+    assert bed1.avg_ph == 6.8
+    assert bed1.out_of_range_minutes_ph == 5
+    assert bed1.out_of_range_minutes_ec == 0
+    assert bed1.pump_active_minutes == 2
+    assert bed1.total_dose_ml == 20.0
+    assert bed1.reading_count == 9
+
+    bed2 = facts_by_zone["BED-02"]
+    assert bed2.out_of_range_minutes_ph == 0
+    assert bed2.out_of_range_minutes_ec == 0
+    assert bed2.reading_count == 1
+
+
+def _load_env() -> dict[str, str | None]:
+    from dotenv import dotenv_values
+
+    return {
+        **dotenv_values(PROJECT_ROOT / ".env.example"),
+        **dotenv_values(PROJECT_ROOT / ".env"),
+    }
+
+
+def test_seam2_postgres_idempotency_audit_separation_and_kriteria3_queries() -> None:
+    import uuid
+    import psycopg2
+
+    from src.etl.pipeline import run_etl_pipeline
+    from src.etl.warehouse import (
+        SQL_RECOMMENDATIONS_PER_ZONE_PER_DAY,
+        SQL_ZONE_MOST_OUT_OF_RANGE,
+        WarehouseLoader,
+    )
+
+    env_vals = _load_env()
+    conn = psycopg2.connect(
+        host="127.0.0.1",
+        port=int(str(env_vals.get("WAREHOUSE_PORT", "5432"))),
+        dbname=str(env_vals.get("WAREHOUSE_DB", "greenhouse_dw")),
+        user=str(env_vals.get("WAREHOUSE_USER", "dw_user")),
+        password=str(env_vals.get("WAREHOUSE_PASSWORD", "changeme_dw_pass")),
+    )
+    schema_name = f"etl_test_{uuid.uuid4().hex[:10]}"
+    schema_sql = (PROJECT_ROOT / "src" / "sql" / "postgres" / "warehouse_schema.sql").read_text(
+        encoding="utf-8"
+    )
+    try:
+        with conn.cursor() as cur:
+            cur.execute(f'CREATE SCHEMA "{schema_name}"')
+            cur.execute(f'SET search_path TO "{schema_name}"')
+            cur.execute(schema_sql)
+        conn.commit()
+
+        catalog = _sample_catalog()
+        day1_wib = datetime(2026, 11, 20, 10, 1, 0, tzinfo=timezone.utc).astimezone(
+            timezone(timedelta(hours=7))
+        ).isoformat()
+        day1_epoch_s = int(datetime(2026, 11, 20, 10, 2, 0, tzinfo=timezone.utc).timestamp())
+
+        backfill_raw = [
+            # BED-01: 1 out-of-range minute on Day 1 (ph=6.8), plus 1 duplicate, 1 out_of_range physical, 1 partial null
+            _reading("BED-01-NUT-1", "nutrient", "BED-01", "2026-11-20T10:00:00Z", {"ph": 6.8, "ec_ms_cm": 1.5, "water_temp_c": 21.0}),
+            _reading("BED-01-NUT-1", "nutrient", "BED-01", day1_wib, {"ph": 6.0, "ec_ms_cm": 1.5, "water_temp_c": 21.0}),
+            _reading("BED-01-NUT-1", "nutrient", "BED-01", day1_epoch_s, {"ph": 6.0, "ec_ms_cm": 1.5, "water_temp_c": 21.0}),
+            _reading("BED-01-NUT-1", "nutrient", "BED-01", "2026-11-20T10:02:30Z", {"ph": 6.0, "ec_ms_cm": 1.5, "water_temp_c": 21.0}),
+            _reading("BED-01-NUT-1", "nutrient", "BED-01", "2026-11-20T10:02:30Z", {"ph": 6.0, "ec_ms_cm": 1.5, "water_temp_c": 21.0}),
+            _reading("BED-01-NUT-1", "nutrient", "BED-01", "2026-11-20T10:03:00Z", {"ph": 15.2, "ec_ms_cm": 1.5, "water_temp_c": 21.0}),
+            _reading("BED-01-NUT-1", "nutrient", "BED-01", "2026-11-20T10:04:00Z", {"ph": None, "ec_ms_cm": 1.5, "water_temp_c": 21.0}),
+            # BED-02: 3 out-of-range minutes across Day 1 & Day 2 (triggers 1 ph_down per day -> 2 total)
+            _reading("BED-02-NUT-1", "nutrient", "BED-02", "2026-11-20T10:00:00Z", {"ph": 7.4, "ec_ms_cm": 1.8, "water_temp_c": 22.0}),
+            _reading("BED-02-NUT-1", "nutrient", "BED-02", "2026-11-20T10:01:00Z", {"ph": 7.4, "ec_ms_cm": 1.8, "water_temp_c": 22.0}),
+            _reading("BED-02-NUT-1", "nutrient", "BED-02", "2026-11-21T11:00:00Z", {"ph": 7.5, "ec_ms_cm": 1.8, "water_temp_c": 22.0}),
+        ]
+        live_raw = [
+            _reading("BED-02-NUT-1", "nutrient", "BED-02", "2026-11-21T12:00:00Z", {"ph": -2.0, "ec_ms_cm": 1.8, "water_temp_c": 22.0}, source="live"),
+            _reading("BED-02-NUT-1", "nutrient", "BED-02", "2026-11-21T12:01:00Z", {"ph": 6.5, "ec_ms_cm": 1.8, "water_temp_c": 22.0}, source="live"),
+        ]
+        manifest_docs = [
+            {"run_id": "bf-seam2", "source": "backfill", "dirty_type": "inconsistent_timestamp", "zone_id": "BED-01", "injected_count": 2},
+            {"run_id": "bf-seam2", "source": "backfill", "dirty_type": "duplicate_message", "zone_id": "BED-01", "injected_count": 1},
+            {"run_id": "bf-seam2", "source": "backfill", "dirty_type": "out_of_range", "zone_id": "BED-01", "injected_count": 1},
+            {"run_id": "bf-seam2", "source": "backfill", "dirty_type": "null_value", "zone_id": "BED-01", "injected_count": 1},
+            {"run_id": "live-seam2", "source": "live", "dirty_type": "out_of_range", "zone_id": "BED-02", "injected_count": 1},
+        ]
+
+        loader = WarehouseLoader(conn=conn)
+        raw_by_source = {"backfill": backfill_raw, "live": live_raw}
+        manifest_by_source = {
+            "backfill": [m for m in manifest_docs if m["source"] == "backfill"],
+            "live": [m for m in manifest_docs if m["source"] == "live"],
+        }
+
+        run1 = run_etl_pipeline(raw_by_source, manifest_by_source, catalog, loader, cooldown_minutes=15)
+
+        def _table_counts() -> dict[str, int]:
+            tables = (
+                "dim_crop",
+                "dim_zone",
+                "dim_device",
+                "dim_time",
+                "fact_zone_hourly",
+                "fact_alert",
+                "fact_recommendation",
+                "dq_audit_summary",
+            )
+            counts: dict[str, int] = {}
+            with conn.cursor() as cur:
+                for tbl in tables:
+                    cur.execute(f"SELECT COUNT(*) FROM {tbl}")
+                    counts[tbl] = int(cur.fetchone()[0])
+            return counts
+
+        counts_after_run1 = _table_counts()
+        run2 = run_etl_pipeline(raw_by_source, manifest_by_source, catalog, loader, cooldown_minutes=15)
+        counts_after_run2 = _table_counts()
+
+        assert counts_after_run1 == counts_after_run2
+        assert counts_after_run1["dim_crop"] == 2
+        assert counts_after_run1["dim_zone"] == 2
+        assert counts_after_run1["dim_device"] == 6
+        assert counts_after_run1["dim_time"] == 3  # 2026-11-20T10, 2026-11-21T11, 2026-11-21T12
+        assert counts_after_run1["fact_zone_hourly"] == 4
+        assert counts_after_run1["fact_alert"] == 4
+        assert counts_after_run1["fact_recommendation"] == 3  # BED-01 day1, BED-02 day1, BED-02 day2
+        assert counts_after_run1["dq_audit_summary"] == 8  # 4 backfill + 4 live
+        assert run1.fact_counts == run2.fact_counts
+
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT source, dirty_type, injected_count, detected_count, detection_rate_pct
+                FROM dq_audit_summary
+                ORDER BY source, dirty_type
+                """
+            )
+            audit_rows = {(r[0], r[1]): (r[2], r[3], float(r[4])) for r in cur.fetchall()}
+
+            assert audit_rows[("backfill", "inconsistent_timestamp")] == (2, 2, 100.0)
+            assert audit_rows[("backfill", "duplicate_message")] == (1, 1, 100.0)
+            assert audit_rows[("backfill", "out_of_range")] == (1, 1, 100.0)
+            assert audit_rows[("backfill", "null_value")] == (1, 1, 100.0)
+            assert audit_rows[("live", "out_of_range")] == (1, 1, 100.0)
+            assert audit_rows[("live", "null_value")] == (0, 0, 0.0)
+
+            cur.execute(SQL_ZONE_MOST_OUT_OF_RANGE)
+            oor_ranking = cur.fetchall()
+            assert oor_ranking[0][0] == "BED-02"
+            assert int(oor_ranking[0][5]) == 3  # total_oor_minutes
+            assert int(oor_ranking[0][6]) == 3  # total_alerts
+            assert oor_ranking[1][0] == "BED-01"
+            assert int(oor_ranking[1][5]) == 1
+
+            cur.execute(SQL_RECOMMENDATIONS_PER_ZONE_PER_DAY)
+            rec_daily = [(str(r[0]), r[1], int(r[3])) for r in cur.fetchall()]
+            assert rec_daily == [
+                ("2026-11-20", "BED-01", 1),
+                ("2026-11-20", "BED-02", 1),
+                ("2026-11-21", "BED-02", 1),
+            ]
+    finally:
+        conn.rollback()
+        try:
+            with conn.cursor() as cur:
+                cur.execute(f'DROP SCHEMA IF EXISTS "{schema_name}" CASCADE')
+            conn.commit()
+        finally:
+            conn.close()
+
+
+def test_live_postgres_star_schema_and_dq_audit_populated() -> None:
+    import psycopg2
+
+    from src.etl.warehouse import (
+        SQL_RECOMMENDATIONS_PER_ZONE_PER_DAY,
+        SQL_ZONE_MOST_OUT_OF_RANGE,
+    )
+
+    env_vals = _load_env()
+    conn = psycopg2.connect(
+        host="127.0.0.1",
+        port=int(str(env_vals.get("WAREHOUSE_PORT", "5432"))),
+        dbname=str(env_vals.get("WAREHOUSE_DB", "greenhouse_dw")),
+        user=str(env_vals.get("WAREHOUSE_USER", "dw_user")),
+        password=str(env_vals.get("WAREHOUSE_PASSWORD", "changeme_dw_pass")),
+    )
+    try:
+        with conn.cursor() as cur:
+            cur.execute("SELECT COUNT(*) FROM dim_crop")
+            assert cur.fetchone()[0] == 4
+            cur.execute("SELECT COUNT(*) FROM dim_zone")
+            assert cur.fetchone()[0] == 4
+            cur.execute("SELECT COUNT(*) FROM dim_device")
+            assert cur.fetchone()[0] == 20
+            cur.execute("SELECT COUNT(*) FROM dim_time")
+            assert cur.fetchone()[0] >= 168
+            cur.execute("SELECT COUNT(*) FROM fact_zone_hourly")
+            assert cur.fetchone()[0] >= 672
+            cur.execute("SELECT COUNT(*) FROM fact_alert")
+            assert cur.fetchone()[0] > 0
+            cur.execute("SELECT COUNT(*) FROM fact_recommendation")
+            assert cur.fetchone()[0] > 0
+
+            cur.execute(
+                """
+                SELECT source, dirty_type, injected_count, detected_count, detection_rate_pct
+                FROM dq_audit_summary
+                WHERE source = 'backfill'
+                ORDER BY dirty_type
+                """
+            )
+            bf_rows = cur.fetchall()
+            assert len(bf_rows) == 4
+            for _, _, injected, detected, rate in bf_rows:
+                assert injected > 0
+                assert injected == detected
+                assert float(rate) == 100.0
+
+            cur.execute("SELECT COUNT(*) FROM dq_audit_summary WHERE source = 'live'")
+            assert cur.fetchone()[0] == 4
+
+            cur.execute(SQL_ZONE_MOST_OUT_OF_RANGE)
+            oor_rows = cur.fetchall()
+            assert len(oor_rows) == 4
+            assert int(oor_rows[0][5]) >= int(oor_rows[-1][5]) > 0
+
+            cur.execute(SQL_RECOMMENDATIONS_PER_ZONE_PER_DAY)
+            rec_rows = cur.fetchall()
+            assert len(rec_rows) >= 1
+    finally:
+        conn.close()
+
+
+
