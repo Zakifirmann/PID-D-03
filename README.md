@@ -76,7 +76,7 @@ Ubah nilai pada berkas `.env` lokal sesuai kebutuhan demo atau pengujian:
 | --- | --- | --- | --- |
 | `SIM_DIRTY_RATE` | `0.05` | Rasio `Dirty Data Injection` (5% terdistribusi pada `out_of_range`, `null_value`, `inconsistent_timestamp`, `duplicate_message`) | Ubah di `.env` (mis. `0.10`), lalu `docker compose up -d simulator` (untuk live) atau `docker compose down -v && docker compose up --build -d` (untuk backfill ulang) |
 | `COOLDOWN_MINUTES` | `15` | Durasi jeda `Cooldown` (menit) per `(zone_id, recommendation_type)` sebelum `Dosing Recommendation` sejenis boleh terbit ulang | Ubah di `.env` (mis. `2` untuk demo cepat), lalu `docker compose up -d spark-streaming airflow` |
-| `SIM_DEVICE_COUNT` | `20` | Jumlah total `Device` simulasi di 4 `Zone` | Ubah di `.env` bila menyesuaikan topologi |
+| `SIM_DEVICE_COUNT` | `20` | Jumlah total `Device` referensi pada topologi standar greenhouse (4 `Zone` × 5 `Device`) | Nilai tetap sesuai katalog MySQL `01_init_master.sql` & `src/simulator/catalog.py` |
 | `SIM_RATE_HZ` | `1.0` | Laju emisi live per `Device` (`1.0` pesan/detik = ~20 pesan/detik total) | Ubah di `.env`, lalu `docker compose up -d simulator` |
 | `SIM_BACKFILL_DAYS` | `7` | Jumlah hari historis yang dibangkitkan oleh `init-backfill` pada resolusi 1 pesan/menit per `Device` | Ubah di `.env` sebelum eksekusi `docker compose down -v && docker compose up --build -d` |
 

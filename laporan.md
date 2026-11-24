@@ -58,7 +58,9 @@ Pengukuran nyata dilakukan setelah eksekusi bersih `docker compose down -v && do
 | `pid-spark-streaming` | Spark 3.5.1 Structured Streaming | `1280.0 MiB` | `590.80 MiB` | `646.30 MiB` | `False` |
 | `pid-airflow` | Airflow 2.8.1 (`LocalExecutor`) + ETL | `1280.0 MiB` | `501.00 MiB` | `501.40 MiB` | `False` |
 | `pid-grafana` | Grafana 10.4.2 (`GOMEMLIMIT=192MiB`) | `256.0 MiB` | `91.61 MiB` | `85.14 MiB` | `False` |
-| **Total (11 Kontainer Aktif)** | **Seluruh Stack** | `5120.0 MiB` | **`2127.66 MiB (2.08 GiB)`** | **`2153.91 MiB (2.10 GiB)`** | **0 OOM** |
+| **Total (11 Kontainer Aktif)** | **Seluruh Stack** | **`5568.0 MiB` (`5.44 GiB`)** | **`2127.66 MiB (2.08 GiB)`** | **`2153.91 MiB (2.10 GiB)`** | **0 OOM** |
+
+> *Catatan:* Angka `5568.0 MiB` adalah jumlah pagu batas maksimal (`mem_limit`) seluruh 11 container aktif (`pid-init-backfill` memakai batas `256.0 MiB` lalu berhenti dengan kode `0` sebelum Airflow berjalan), sedangkan pemakaian RAM gabungan aktual tetap berada di **`2,08–2,10 GiB`** (≤ ~5,0 GiB sesuai ADR-0001).
 
 ---
 
@@ -133,6 +135,12 @@ erDiagram
         numeric ph_max
         numeric ec_min
         numeric ec_max
+        numeric water_temp_min
+        numeric water_temp_max
+        numeric air_temp_min
+        numeric air_temp_max
+        numeric humidity_min
+        numeric humidity_max
     }
     dim_zone {
         int zone_key PK
@@ -146,19 +154,32 @@ erDiagram
         varchar device_id UK
         varchar device_type
         varchar zone_id
+        timestamptz installed_at
     }
     dim_time {
         int time_key PK
         timestamptz full_timestamp_utc UK
         date date
-        int hour
+        smallint year
+        smallint month
+        smallint day
+        smallint hour
+        smallint day_of_week
         boolean is_daytime
     }
     fact_zone_hourly {
         int zone_key PK
         int time_key PK
         numeric avg_ph
+        numeric min_ph
+        numeric max_ph
         numeric avg_ec
+        numeric avg_water_temp
+        numeric avg_air_temp
+        numeric avg_humidity
+        numeric avg_light_lux
+        numeric total_dose_ml
+        int pump_active_minutes
         int out_of_range_minutes_ph
         int out_of_range_minutes_ec
         int reading_count
@@ -171,6 +192,10 @@ erDiagram
         int device_key FK
         varchar metric_name
         numeric observed_value
+        numeric threshold_min
+        numeric threshold_max
+        varchar severity
+        timestamptz triggered_at
     }
     fact_recommendation {
         varchar rec_id PK
@@ -179,12 +204,32 @@ erDiagram
         int crop_key FK
         int pump_device_key FK
         varchar recommendation_type
+        varchar trigger_metric
         numeric trigger_avg_value
+        numeric threshold_min
+        numeric threshold_max
+        int sample_count
         numeric recommended_dose_ml
+        timestamptz window_start
+        timestamptz window_end
+        timestamptz cooldown_until
+        timestamptz created_at
     }
 ```
 
-### 3.2 Ringkasan Tabel & Jumlah Baris Aktual
+### 3.2 Penjelasan Dimensi dan Fakta
+
+- **Tabel Dimensi (4 tabel):**
+  - `dim_crop`: menyimpan profil ambang optimal nutrisi (`ph_min`/`max`, `ec_min`/`max`, `water_temp_min`/`max`) dan iklim (`air_temp_min`/`max`, `humidity_min`/`max`) untuk 4 `Crop` hasil sinkronisasi dari MySQL.
+  - `dim_zone`: menyimpan metadata 4 `Zone` (`BED-01` s.d. `BED-04`), relasi `crop_key`, dan kapasitas reservoir larutan (`reservoir_capacity_l`).
+  - `dim_device`: menyimpan daftar 20 `Device` beserta klasifikasi `device_type` (`nutrient`, `climate`, `pump`), `zone_id`, dan waktu pemasangan (`installed_at`).
+  - `dim_time`: dimensi kalender berbutir per jam (`time_key` berformat `YYYYMMDDHH` UTC) yang memuat atribut `date`, `year`, `month`, `day`, `hour`, `day_of_week`, serta flag `is_daytime` (06:00–17:59 waktu lokal greenhouse / UTC simulasi) untuk analisis perbandingan diurnal siang vs malam.
+- **Tabel Fakta (3 tabel):**
+  - `fact_zone_hourly`: berbutir `(zone_key, time_key)` per `Zone` per jam; merangkum rata-rata dan rentang pH (`avg_ph`, `min_ph`, `max_ph`), `avg_ec`, `avg_water_temp`, `avg_air_temp`, `avg_humidity`, `avg_light_lux`, aktivitas pompa (`total_dose_ml`, `pump_active_minutes`), akumulasi `Out-of-Range Duration` (`out_of_range_minutes_ph`, `out_of_range_minutes_ec`), dan jumlah bacaan bersih (`reading_count`).
+  - `fact_alert`: berbutir satu baris per event `Alert` (`alert_id`) yang terjadi pada data bersih, menyimpan `metric_name`, `observed_value`, `threshold_min`, `threshold_max`, `severity`, dan `triggered_at`.
+  - `fact_recommendation`: berbutir satu baris per `Dosing Recommendation` (`rec_id`) yang lolos aturan 10 menit dan `Cooldown`, menyimpan seluruh 14 kolom keterlacakan termasuk `pump_device_key`, `trigger_metric`, `trigger_avg_value`, `sample_count`, `recommended_dose_ml`, `window_start`, `window_end`, `cooldown_until`, dan `created_at`.
+
+### 3.3 Ringkasan Tabel & Jumlah Baris Aktual
 
 | Kelompok Tabel | Nama Tabel | Grain / Kunci Idempoten | Jumlah Baris Aktual (`greenhouse_dw`) |
 | --- | --- | --- | --- |
