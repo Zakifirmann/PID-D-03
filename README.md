@@ -1,8 +1,6 @@
-# Smart Greenhouse Hydroponics — End-to-End Data Platform (`PID-C-XX`)
+# Smart Greenhouse Hydroponics — End-to-End Data Platform (`PID-D-03`)
 
-Platform data *end-to-end* 100% lokal menggunakan Docker Compose untuk **Proyek Akhir Pengolahan dan Integrasi Data (PID) — Topik 3 Varian A (Greenhouse Hidroponik)**. Sistem memodelkan **4 `Zone`** (`BED-01` s.d. `BED-04`) dengan **4 `Crop`** dan **20 `Device`** simulasi, menyatukan jalur **streaming real-time** (Mosquitto MQTT → Bridge → Kafka KRaft → MongoDB & Spark Structured Streaming) serta jalur **batch analitik** (backfill 7 hari → Apache Airflow `LocalExecutor` → ETL Pandas + `Data Quality Audit` → Star Schema PostgreSQL → Grafana *auto-provisioned*).
-
-> **Catatan Identitas Kelompok:** Ganti nama direktori `PID-C-XX` dan nilai `GROUP_ID` pada `.env` sesuai nomor kelompok resmi dari dosen sebelum pengumpulan.
+Platform data *end-to-end* 100% lokal menggunakan Docker Compose untuk **Proyek Akhir Pengolahan dan Integrasi Data (PID) — Kelas D, Kelompok 03 (`PID-D-03`)**, **Topik 3 Bagian A / Varian A (Greenhouse Hidroponik)**. Sistem memodelkan **4 `Zone`** (`BED-01` s.d. `BED-04`) dengan **4 `Crop`** dan **20 `Device`** simulasi, menyatukan jalur **streaming real-time** (Mosquitto MQTT → Bridge → Kafka KRaft → MongoDB & Spark Structured Streaming) serta jalur **batch analitik** (backfill 7 hari → Apache Airflow `LocalExecutor` → ETL Pandas + `Data Quality Audit` → Star Schema PostgreSQL → Grafana *auto-provisioned*).
 
 ---
 
@@ -19,7 +17,7 @@ Platform data *end-to-end* 100% lokal menggunakan Docker Compose untuk **Proyek 
 1. Masuk ke direktori proyek dan salin templat environment (jangan pernah mengedit/mengisi kata sandi pribadi pada `.env.example` atau meng-commit `.env`):
 
    ```bash
-   cd "Project Akhir/PID-C-XX"
+   cd "Project Akhir/PID-D-03"
    cp .env.example .env
    ```
 
@@ -89,21 +87,21 @@ Proyek menyediakan suite pengujian otomatis lengkap sebagai pembuktian ketahanan
 1. **Menjalankan seluruh suite `pytest` (Seam 1, Seam 2, & kontrak Seam 3/dokumentasi):**
 
    ```bash
-   cd "Project Akhir/PID-C-XX"
+   cd "Project Akhir/PID-D-03"
    .venv/bin/pytest tests/ -v
    ```
 
 2. **Menjalankan *smoke test* otomatis end-to-end (Seam 3) pada stack yang sudah berjalan:**
 
    ```bash
-   cd "Project Akhir/PID-C-XX"
+   cd "Project Akhir/PID-D-03"
    ./scripts/smoke_test.sh
    ```
 
 3. **Menjalankan verifikasi *cold boot* penuh dari nol + Audit RAM ADR-0001 + seluruh `pytest`:**
 
    ```bash
-   cd "Project Akhir/PID-C-XX"
+   cd "Project Akhir/PID-D-03"
    ./scripts/smoke_test.sh --clean-run --with-pytest
    ```
 
@@ -114,13 +112,15 @@ Proyek menyediakan suite pengujian otomatis lengkap sebagai pembuktian ketahanan
 ## Struktur Direktori & Pengingat Berkas Pengumpulan W6
 
 ```text
-PID-C-XX/
+PID-D-03/
 ├── .env.example                 # Templat variabel environment (tanpa kata sandi pribadi)
 ├── .gitattributes               # Menjaga line ending LF untuk skrip *.sh
 ├── .gitignore                   # Mengecualikan .env, .venv/, volume DB, cache, dan artefak sementara
 ├── docker-compose.yml           # Definisi seluruh layanan 9 komponen + mem_limit ADR-0001
 ├── README.md                    # Panduan menjalankan, kredensial, tuning, dan pengujian
 ├── laporan.md                   # Laporan teknis final (7 bagian wajib + temuan berbasis data)
+├── slides.pdf                   # [Placeholder] Salindia presentasi proyek akhir (W6)
+├── video-demo.link              # [Placeholder] Tautan video demo (atau ganti video-demo.mp4, maks. 5 mnt)
 ├── scripts/smoke_test.sh        # Pembungkus Seam 3 smoke test + --clean-run + --with-pytest
 ├── src/
 │   ├── simulator/               # Simulator diurnal 20 Device, Dirty Data Injection, & 7d backfill
@@ -134,12 +134,12 @@ PID-C-XX/
 │   ├── sql/                     # Skema inisialisasi MySQL & PostgreSQL
 │   └── testing/                 # Modul Seam 3 end-to-end smoke test & RAM audit
 ├── tests/                       # Suite pytest Seam 1, Seam 2, & kontrak Seam 3/dokumentasi
-└── refleksi/                    # Direktori refleksi individu anggota (W6)
+└── refleksi/                    # Direktori refleksi individu anggota (NIM_Nama.md placeholder tersedia)
 ```
 
 ### Pengingat Sisa Berkas Presentasi & Refleksi (W6)
 
-Sebelum pengumpulan final ke portal kelas/GitHub kelompok, pastikan kelompok melengkapi berkas non-kode berikut (seluruh artefak teknis, kode, dashboard, dan laporan teknis sudah lengkap):
-- `slides.pdf` — salindia presentasi proyek akhir.
-- `video-demo.mp4` atau `video-demo.link` — video demo berdurasi maksimal 5 menit sebagai cadangan bila demo langsung terkendala.
-- `refleksi/NIM_Nama.md` — satu berkas refleksi individu untuk setiap anggota kelompok di dalam folder `refleksi/`.
+Berkas *placeholder* sudah disiapkan di repositori; sebelum pengumpulan final ke portal kelas/GitHub kelompok, pastikan kelompok mengisi/mengganti berkas non-kode berikut:
+- `slides.pdf` — ganti *placeholder* PDF saat ini dengan salindia presentasi final proyek akhir.
+- `video-demo.link` atau `video-demo.mp4` — isi tautan atau unggah rekaman video demo berdurasi maksimal 5 menit sebagai cadangan bila demo langsung terkendala.
+- `refleksi/NIM_Nama.md` — lengkapi satu berkas refleksi individu untuk setiap anggota kelompok di dalam folder `refleksi/`.

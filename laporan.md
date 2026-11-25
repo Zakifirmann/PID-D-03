@@ -1,7 +1,7 @@
-# Laporan Teknis Proyek Akhir PID — Topik 3 Varian A: Greenhouse Hidroponik
+# Laporan Teknis Proyek Akhir PID — Topik 3 Bagian A: Greenhouse Hidroponik
 
-**Kelompok:** `PID-C-XX`  
-**Topik & Varian:** Topik 3 — *Smart Greenhouse / Precision Agriculture* (**Varian A: Greenhouse Hidroponik**)  
+**Kelompok:** `PID-D-03` (**Kelas D, Kelompok 03**)  
+**Topik & Varian:** Topik 3 — *Smart Greenhouse / Precision Agriculture* (**Bagian A / Varian A: Greenhouse Hidroponik**)  
 **Tanggal Pengukuran Sistem Aktual:** 24 November 2026 (`2026-11-24T15:06Z`–`15:33Z`, dengan data historis 7 hari `2026-11-17T15:00Z`–`2026-11-24T15:00Z`)
 
 ---
@@ -346,6 +346,6 @@ Cahaya turun hingga mendekati nol pada malam hari (`1,0 lux`), suhu udara dan ai
 
 ## 7. Pernyataan Transparan Penggunaan AI Generatif
 
-Sesuai kebijakan AI Generatif pada panduan proyek akhir, kelompok menyatakan secara transparan bahwa asisten AI generatif (**Antigravity / LLM** pada lingkungan pengembangan lokal) digunakan sebagai alat bantu selama pengembangan dengan rincian kontribusi:
-- **Bagian yang dibantu AI:** perancangan struktur ADR & spesifikasi, penyusunan kode awal simulator, bridge MQTT–Kafka, Spark Structured Streaming & evaluator `Dosing Recommendation`, pipeline Pandas ETL + loader Star Schema, DAG Airflow, provisioning JSON/YAML Grafana, penulisan suite pengujian otomatis (`pytest` & *smoke test* Seam 3), serta penyusunan draf `README.md` dan `laporan.md`.
-- **Verifikasi & Tanggung Jawab Kelompok:** Seluruh kode dijalankan dan diverifikasi secara nyata di lingkungan Docker lokal dari eksekusi bersih (`docker compose down -v && docker compose up --build -d`), seluruh angka pada laporan ini diambil langsung dari query aktual MySQL, MongoDB, PostgreSQL `greenhouse_dw`, dan `docker stats --no-stream`, dan setiap anggota kelompok memahami serta siap menjelaskan mekanisme komponen masing-masing pada sesi demo dan tanya jawab.
+Sesuai kebijakan AI Generatif pada panduan proyek akhir, kelompok menyatakan secara transparan bahwa asisten AI generatif (**Antigravity** dengan model **Gemini**) digunakan sebagai alat bantu pengembangan melalui alur rekayasa terstruktur (**grilling** keputusan arsitektur, penyusunan **spec** dan **vertical-slice tickets**, siklus **TDD**, serta **two-axis code-review**):
+- **Bagian yang dibantu AI:** perancangan struktur ADR & spesifikasi, penyusunan kode simulator, bridge MQTT–Kafka, Spark Structured Streaming & evaluator `Dosing Recommendation`, pipeline Pandas ETL + loader Star Schema, DAG Airflow, provisioning JSON/YAML Grafana, penulisan suite pengujian otomatis (`pytest` & *smoke test* Seam 3), serta penyusunan draf `README.md` dan `laporan.md`.
+- **Verifikasi & Tanggung Jawab Kelompok:** Seluruh kode dijalankan dan diverifikasi secara nyata di lingkungan Docker lokal dari eksekusi bersih (`docker compose down -v && docker compose up --build -d`), seluruh angka pada laporan ini diambil langsung dari query aktual MySQL, MongoDB, PostgreSQL `greenhouse_dw`, dan `docker stats --no-stream`, serta setiap anggota kelompok memahami dan siap menjelaskan mekanisme komponen masing-masing pada sesi demo dan tanya jawab.

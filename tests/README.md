@@ -7,7 +7,7 @@ Proyek ini menerapkan verifikasi otomatis 3 tingkat (*testing seams*) untuk mema
 Menjalankan seluruh unit test *in-process* (Seam 1: simulator diurnal, 4 jenis `Dirty Data Injection`, `Ground-Truth Manifest`, normalisasi Spark, evaluator aturan `Alert`, `Out-of-Range Duration`, `Dosing Recommendation`, dan `Cooldown`) serta integration test terhadap database & layanan aktif (Seam 2: MongoDB ingestion, backfill 7 hari, Pandas ETL + `Data Quality Audit` + idempotensi Star Schema 2× pada schema uji PostgreSQL sementara, Airflow 3-task DAG, dan query panel Grafana):
 
 ```bash
-cd "Project Akhir/PID-C-XX"
+cd "Project Akhir/PID-D-03"
 .venv/bin/pytest tests/ -v
 ```
 
@@ -18,13 +18,13 @@ Memverifikasi keseluruhan 9 komponen dari nol (`docker compose down -v && docker
 Jalankan terhadap stack yang sedang berjalan:
 
 ```bash
-cd "Project Akhir/PID-C-XX"
+cd "Project Akhir/PID-D-03"
 ./scripts/smoke_test.sh
 ```
 
 Jalankan *cold boot* penuh dari nol diikuti seluruh suite `pytest` (gunakan `--help` untuk opsi lengkap):
 
 ```bash
-cd "Project Akhir/PID-C-XX"
+cd "Project Akhir/PID-D-03"
 ./scripts/smoke_test.sh --clean-run --with-pytest
 ```

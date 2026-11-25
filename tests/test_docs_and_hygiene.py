@@ -19,10 +19,12 @@ def _assert_no_avoided_terms(text: str, source_name: str) -> None:
 
 def test_project_readme_covers_setup_ports_testing_tuning_and_glossary() -> None:
     readme = PROJECT_ROOT / "README.md"
-    assert readme.exists(), "Project Akhir/PID-C-XX/README.md must exist"
+    assert readme.exists(), "Project Akhir/PID-D-03/README.md must exist"
     content = readme.read_text(encoding="utf-8")
 
     required_tokens = (
+        "PID-D-03",
+        "Kelas D",
         "cp .env.example .env",
         "docker compose down -v",
         "docker compose up --build",
@@ -47,7 +49,7 @@ def test_project_readme_covers_setup_ports_testing_tuning_and_glossary() -> None
 
 def test_laporan_covers_seven_mandatory_sections_actual_data_and_glossary() -> None:
     laporan = PROJECT_ROOT / "laporan.md"
-    assert laporan.exists(), "Project Akhir/PID-C-XX/laporan.md must exist"
+    assert laporan.exists(), "Project Akhir/PID-D-03/laporan.md must exist"
     content = laporan.read_text(encoding="utf-8")
 
     expected_devices = [
@@ -56,6 +58,8 @@ def test_laporan_covers_seven_mandatory_sections_actual_data_and_glossary() -> N
         for suffix in ("NUT-1", "NUT-2", "CLM-1", "CLM-2", "PUMP-1")
     ]
     required_tokens = (
+        "PID-D-03",
+        "Kelas D",
         "Mosquitto",
         "Kafka",
         "Spark",
@@ -101,6 +105,10 @@ def test_laporan_covers_seven_mandatory_sections_actual_data_and_glossary() -> N
         "1 pesan/detik",
         "1 pesan/menit",
         "AI generatif",
+        "Antigravity",
+        "Gemini",
+        "grilling",
+        "TDD",
         "Temuan 1",
         "Temuan 2",
         "Temuan 3",
@@ -124,6 +132,8 @@ def test_repo_hygiene_tracks_no_secrets_envs_venvs_or_db_volumes_and_enforces_lf
     assert ".gitattributes" in tracked_files
     gitattributes = (PROJECT_ROOT / ".gitattributes").read_text(encoding="utf-8")
     assert "*.sh text eol=lf" in gitattributes
+    env_example = (PROJECT_ROOT / ".env.example").read_text(encoding="utf-8")
+    assert "GROUP_ID=PID-D-03" in env_example
 
     forbidden_prefixes = (".venv/", "venv/", "data/", "logs/", "checkpoints/", ".pytest_cache/")
     forbidden_suffixes = (".db", ".sqlite", ".sqlite3", ".log", ".pyc")
@@ -135,4 +145,17 @@ def test_repo_hygiene_tracks_no_secrets_envs_venvs_or_db_volumes_and_enforces_lf
             raw_bytes = (PROJECT_ROOT / rel_path).read_bytes()
             assert b"\r\n" not in raw_bytes, f"Shell script {rel_path} must use LF line endings"
 
-    assert (PROJECT_ROOT / "refleksi").is_dir()
+    old_pattern = re.compile(r"pid-c-(?:xx|03)", re.IGNORECASE)
+    for path in [PROJECT_ROOT / p for p in tracked_files if p.endswith((".md", ".example", ".py", ".sh", ".yml", ".yaml", ".json", ".sql", ".link"))]:
+        if path.exists():
+            assert not old_pattern.search(path.read_text(encoding="utf-8", errors="ignore")), (
+                f"Legacy group identifier found in {path}"
+            )
+
+    assert (PROJECT_ROOT / "slides.pdf").is_file()
+    video_link = PROJECT_ROOT / "video-demo.link"
+    refleksi_tmpl = PROJECT_ROOT / "refleksi" / "NIM_Nama.md"
+    assert video_link.is_file()
+    assert refleksi_tmpl.is_file()
+    _assert_no_avoided_terms(video_link.read_text(encoding="utf-8"), "video-demo.link")
+    _assert_no_avoided_terms(refleksi_tmpl.read_text(encoding="utf-8"), "refleksi/NIM_Nama.md")
