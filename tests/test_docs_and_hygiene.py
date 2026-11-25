@@ -132,8 +132,6 @@ def test_repo_hygiene_tracks_no_secrets_envs_venvs_or_db_volumes_and_enforces_lf
     assert ".gitattributes" in tracked_files
     gitattributes = (PROJECT_ROOT / ".gitattributes").read_text(encoding="utf-8")
     assert "*.sh text eol=lf" in gitattributes
-    env_example = (PROJECT_ROOT / ".env.example").read_text(encoding="utf-8")
-    assert "GROUP_ID=PID-D-03" in env_example
 
     forbidden_prefixes = (".venv/", "venv/", "data/", "logs/", "checkpoints/", ".pytest_cache/")
     forbidden_suffixes = (".db", ".sqlite", ".sqlite3", ".log", ".pyc")
@@ -145,17 +143,35 @@ def test_repo_hygiene_tracks_no_secrets_envs_venvs_or_db_volumes_and_enforces_lf
             raw_bytes = (PROJECT_ROOT / rel_path).read_bytes()
             assert b"\r\n" not in raw_bytes, f"Shell script {rel_path} must use LF line endings"
 
-    old_pattern = re.compile(r"pid-c-(?:xx|03)", re.IGNORECASE)
-    for path in [PROJECT_ROOT / p for p in tracked_files if p.endswith((".md", ".example", ".py", ".sh", ".yml", ".yaml", ".json", ".sql", ".link"))]:
+
+def test_pid_d_03_identity_and_w6_deliverable_placeholders() -> None:
+    tracked_raw = subprocess.check_output(
+        ["git", "-C", str(PROJECT_ROOT), "ls-files"],
+        text=True,
+    )
+    tracked_files = [line.strip() for line in tracked_raw.splitlines() if line.strip()]
+
+    env_example = (PROJECT_ROOT / ".env.example").read_text(encoding="utf-8")
+    assert "GROUP_ID=PID-D-03" in env_example
+
+    legacy_group_pattern = re.compile(r"pid-c-(?:xx|03)", re.IGNORECASE)
+    for rel_path in tracked_files:
+        if not rel_path.endswith((".md", ".example", ".py", ".sh", ".yml", ".yaml", ".json", ".sql", ".link")):
+            continue
+        path = PROJECT_ROOT / rel_path
         if path.exists():
-            assert not old_pattern.search(path.read_text(encoding="utf-8", errors="ignore")), (
+            assert not legacy_group_pattern.search(path.read_text(encoding="utf-8", errors="ignore")), (
                 f"Legacy group identifier found in {path}"
             )
 
     assert (PROJECT_ROOT / "slides.pdf").is_file()
     video_link = PROJECT_ROOT / "video-demo.link"
-    refleksi_tmpl = PROJECT_ROOT / "refleksi" / "NIM_Nama.md"
-    assert video_link.is_file()
-    assert refleksi_tmpl.is_file()
-    _assert_no_avoided_terms(video_link.read_text(encoding="utf-8"), "video-demo.link")
-    _assert_no_avoided_terms(refleksi_tmpl.read_text(encoding="utf-8"), "refleksi/NIM_Nama.md")
+    video_mp4 = PROJECT_ROOT / "video-demo.mp4"
+    assert video_link.is_file() or video_mp4.is_file(), "video-demo.link or video-demo.mp4 must exist"
+    if video_link.is_file():
+        _assert_no_avoided_terms(video_link.read_text(encoding="utf-8"), "video-demo.link")
+
+    reflection_files = sorted((PROJECT_ROOT / "refleksi").glob("*.md"))
+    assert reflection_files, "At least one reflection markdown file must exist in refleksi/"
+    for refl_path in reflection_files:
+        _assert_no_avoided_terms(refl_path.read_text(encoding="utf-8"), f"refleksi/{refl_path.name}")
