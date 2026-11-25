@@ -144,7 +144,7 @@ def test_repo_hygiene_tracks_no_secrets_envs_venvs_or_db_volumes_and_enforces_lf
             assert b"\r\n" not in raw_bytes, f"Shell script {rel_path} must use LF line endings"
 
 
-def test_pid_d_03_identity_and_w6_deliverable_placeholders() -> None:
+def test_pid_d_03_identity_and_w6_submission_placeholders() -> None:
     tracked_raw = subprocess.check_output(
         ["git", "-C", str(PROJECT_ROOT), "ls-files"],
         text=True,
