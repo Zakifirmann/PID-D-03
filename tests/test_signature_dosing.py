@@ -163,6 +163,35 @@ def test_evaluate_dosing_recommendations_emits_all_four_types_with_full_traceabi
     )
 
 
+def test_dosing_window_includes_exact_boundaries_and_excludes_older_readings() -> None:
+    from src.spark.dosing_rules import (
+        InMemoryCooldownStore,
+        evaluate_dosing_recommendations,
+    )
+
+    now = datetime(2026, 11, 24, 10, 0, 0, tzinfo=timezone.utc)
+    window_start = now - timedelta(minutes=10)
+    readings = [
+        _nutrient_reading("BED-01", window_start - timedelta(seconds=1), ph=1.0, ec=1.5),
+        _nutrient_reading("BED-01", window_start, ph=7.0, ec=1.5),
+        _nutrient_reading("BED-01", now, ph=7.2, ec=1.5),
+    ]
+
+    recommendations = evaluate_dosing_recommendations(
+        readings,
+        _make_thresholds(),
+        InMemoryCooldownStore(),
+        now_utc=now,
+        window_minutes=10,
+    )
+
+    assert len(recommendations) == 1
+    recommendation = recommendations[0]
+    assert recommendation.recommendation_type == "ph_down"
+    assert recommendation.trigger_avg_value == 7.1
+    assert recommendation.sample_count == 2
+
+
 def test_cooldown_enforces_suppression_expiry_and_per_zone_type_isolation() -> None:
     from src.spark.dosing_rules import (
         InMemoryCooldownStore,
