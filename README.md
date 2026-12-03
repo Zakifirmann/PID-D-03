@@ -17,7 +17,7 @@ Platform data *end-to-end* 100% lokal menggunakan Docker Compose untuk **Proyek 
 1. Masuk ke direktori proyek dan salin templat environment (jangan pernah mengedit/mengisi kata sandi pribadi pada `.env.example` atau meng-commit `.env`):
 
    ```bash
-   cd "Project Akhir/PID-D-03"
+   cd PID-D-03
    cp .env.example .env
    ```
 
@@ -87,21 +87,21 @@ Proyek menyediakan suite pengujian otomatis lengkap sebagai pembuktian ketahanan
 1. **Menjalankan seluruh suite `pytest` (Seam 1, Seam 2, & kontrak Seam 3/dokumentasi):**
 
    ```bash
-   cd "Project Akhir/PID-D-03"
+   cd PID-D-03
    .venv/bin/pytest tests/ -v
    ```
 
 2. **Menjalankan *smoke test* otomatis end-to-end (Seam 3) pada stack yang sudah berjalan:**
 
    ```bash
-   cd "Project Akhir/PID-D-03"
+   cd PID-D-03
    ./scripts/smoke_test.sh
    ```
 
 3. **Menjalankan verifikasi *cold boot* penuh dari nol + Audit RAM ADR-0001 + seluruh `pytest`:**
 
    ```bash
-   cd "Project Akhir/PID-D-03"
+   cd PID-D-03
    ./scripts/smoke_test.sh --clean-run --with-pytest
    ```
 

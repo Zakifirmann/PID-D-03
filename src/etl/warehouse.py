@@ -14,6 +14,7 @@ from src.etl.models import (
     DqAuditRow,
     HourlyZoneFact,
     MasterCatalog,
+    StarSchemaBundle,
     time_key_from_utc,
 )
 from src.etl.sources import retry_connect
@@ -95,16 +96,19 @@ class WarehouseLoader:
         sql: str,
         values: List[tuple],
         template: Optional[str] = None,
+        commit: bool = True,
     ) -> int:
         if not values:
             return 0
         try:
             with self._conn.cursor() as cur:
                 execute_values(cur, sql, values, template=template, page_size=500)
-            self._conn.commit()
+            if commit:
+                self._conn.commit()
             return len(values)
         except Exception:
-            self._conn.rollback()
+            if commit:
+                self._conn.rollback()
             raise
 
     def sync_master_dimensions(self, catalog: MasterCatalog) -> DimensionKeys:
@@ -206,7 +210,11 @@ class WarehouseLoader:
             cur.execute(sql)
             return {str(row[0]): int(row[1]) for row in cur.fetchall()}
 
-    def upsert_dim_time(self, dim_time_rows: Sequence[DimTimeRow]) -> int:
+    def upsert_dim_time(
+        self,
+        dim_time_rows: Sequence[DimTimeRow],
+        commit: bool = True,
+    ) -> int:
         """Upsert hourly dim_time rows idempotently."""
         sql = """
             INSERT INTO dim_time (
@@ -236,7 +244,7 @@ class WarehouseLoader:
             )
             for row in dim_time_rows
         ]
-        return self._execute_upsert(sql, values)
+        return self._execute_upsert(sql, values, commit=commit)
 
     def upsert_dq_audit_summary(self, audit_rows: Sequence[DqAuditRow]) -> int:
         """Upsert Data Quality Audit reconciliation rows keyed by (run_id, source, dirty_type)."""
@@ -271,6 +279,7 @@ class WarehouseLoader:
         self,
         facts: Sequence[HourlyZoneFact],
         zone_keys: Dict[str, int],
+        commit: bool = True,
     ) -> int:
         """Upsert hourly aggregated Zone facts keyed by (zone_key, time_key)."""
         sql = """
@@ -323,12 +332,14 @@ class WarehouseLoader:
             sql,
             values,
             template="(%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, NOW())",
+            commit=commit,
         )
 
     def upsert_fact_alerts(
         self,
         alerts: Sequence[AlertEvent],
         dim_keys: DimensionKeys,
+        commit: bool = True,
     ) -> int:
         """Upsert historical Alert facts keyed by alert_id."""
         sql = """
@@ -370,13 +381,14 @@ class WarehouseLoader:
                 and a.device_id in dim_keys.devices
             )
         ]
-        return self._execute_upsert(sql, values)
+        return self._execute_upsert(sql, values, commit=commit)
 
     def upsert_fact_recommendations(
         self,
         recommendations: Sequence[DosingRecommendation],
         dim_keys: DimensionKeys,
         zone_to_crop_code: Dict[str, str],
+        commit: bool = True,
     ) -> int:
         """Upsert historical Dosing Recommendation facts keyed by rec_id."""
         sql = """
@@ -433,4 +445,40 @@ class WarehouseLoader:
                     normalize_utc(r.created_at),
                 )
             )
-        return self._execute_upsert(sql, values)
+        return self._execute_upsert(sql, values, commit=commit)
+
+    def load_star_schema_bundle(
+        self,
+        bundle: StarSchemaBundle,
+        catalog: MasterCatalog,
+        dim_keys: DimensionKeys,
+    ) -> Dict[str, int]:
+        """Load dim_time and all Star Schema fact tables in a single atomic transaction."""
+        try:
+            dim_time_count = self.upsert_dim_time(bundle.dim_time_rows, commit=False)
+            hourly_count = self.upsert_fact_zone_hourly(
+                bundle.hourly_facts,
+                dim_keys.zones,
+                commit=False,
+            )
+            alert_count = self.upsert_fact_alerts(
+                bundle.alerts,
+                dim_keys=dim_keys,
+                commit=False,
+            )
+            rec_count = self.upsert_fact_recommendations(
+                bundle.recommendations,
+                dim_keys=dim_keys,
+                zone_to_crop_code=catalog.zone_to_crop_code(),
+                commit=False,
+            )
+            self._conn.commit()
+        except Exception:
+            self._conn.rollback()
+            raise
+        return {
+            "dim_time": dim_time_count,
+            "fact_zone_hourly": hourly_count,
+            "fact_alert": alert_count,
+            "fact_recommendation": rec_count,
+        }
