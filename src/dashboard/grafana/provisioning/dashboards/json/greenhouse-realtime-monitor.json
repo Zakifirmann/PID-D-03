@@ -11,6 +11,27 @@
     "from": "now-6h",
     "to": "now"
   },
+  "templating": {
+    "list": [
+      {
+        "name": "zone",
+        "label": "Zone",
+        "type": "query",
+        "datasource": { "type": "postgres", "uid": "greenhouse-dw-postgres" },
+        "query": "SELECT zone_id FROM dim_zone UNION SELECT DISTINCT zone_id FROM rt_zone_aggregates UNION SELECT unnest(ARRAY['BED-01','BED-02','BED-03','BED-04']) ORDER BY 1;",
+        "definition": "SELECT zone_id FROM dim_zone UNION SELECT DISTINCT zone_id FROM rt_zone_aggregates UNION SELECT unnest(ARRAY['BED-01','BED-02','BED-03','BED-04']) ORDER BY 1;",
+        "includeAll": true,
+        "multi": true,
+        "refresh": 1,
+        "sort": 1,
+        "current": {
+          "selected": true,
+          "text": ["All"],
+          "value": ["$__all"]
+        }
+      }
+    ]
+  },
   "panels": [
     {
       "id": 1,
@@ -35,7 +56,8 @@
                 "value": [
                   { "type": "value", "options": { "OPTIMAL": { "color": "green", "index": 0, "text": "OPTIMAL" } } },
                   { "type": "value", "options": { "OUT_OF_RANGE": { "color": "red", "index": 1, "text": "OUT_OF_RANGE" } } },
-                  { "type": "value", "options": { "PENDING_SYNC": { "color": "yellow", "index": 2, "text": "PENDING_SYNC" } } }
+                  { "type": "value", "options": { "PENDING_SYNC": { "color": "yellow", "index": 2, "text": "PENDING_SYNC" } } },
+                  { "type": "value", "options": { "NO_DATA": { "color": "blue", "index": 3, "text": "NO_DATA" } } }
                 ]
               }
             ]
@@ -50,7 +72,7 @@
           "rawQuery": true,
           "editorMode": "code",
           "datasource": { "type": "postgres", "uid": "greenhouse-dw-postgres" },
-          "rawSql": "SELECT DISTINCT ON (a.zone_id)\n    a.zone_id,\n    COALESCE(dc.crop_name, 'Unmapped') AS crop_name,\n    ROUND(a.avg_ph, 2)::double precision AS avg_ph,\n    CASE\n        WHEN dc.crop_code IS NULL THEN 'PENDING_SYNC'\n        WHEN a.avg_ph BETWEEN dc.ph_min AND dc.ph_max THEN 'OPTIMAL'\n        ELSE 'OUT_OF_RANGE'\n    END AS ph_status,\n    ROUND(a.avg_ec, 2)::double precision AS avg_ec_ms_cm,\n    CASE\n        WHEN dc.crop_code IS NULL THEN 'PENDING_SYNC'\n        WHEN a.avg_ec BETWEEN dc.ec_min AND dc.ec_max THEN 'OPTIMAL'\n        ELSE 'OUT_OF_RANGE'\n    END AS ec_status,\n    ROUND(a.avg_water_temp, 2)::double precision AS avg_water_temp_c,\n    CASE\n        WHEN dc.crop_code IS NULL THEN 'PENDING_SYNC'\n        WHEN a.avg_water_temp BETWEEN dc.water_temp_min AND dc.water_temp_max THEN 'OPTIMAL'\n        ELSE 'OUT_OF_RANGE'\n    END AS water_temp_status,\n    ROUND(a.avg_air_temp, 2)::double precision AS avg_air_temp_c,\n    CASE\n        WHEN dc.crop_code IS NULL THEN 'PENDING_SYNC'\n        WHEN a.avg_air_temp BETWEEN dc.air_temp_min AND dc.air_temp_max THEN 'OPTIMAL'\n        ELSE 'OUT_OF_RANGE'\n    END AS air_temp_status,\n    ROUND(a.avg_humidity, 1)::double precision AS avg_humidity_pct,\n    CASE\n        WHEN dc.crop_code IS NULL THEN 'PENDING_SYNC'\n        WHEN a.avg_humidity BETWEEN dc.humidity_min AND dc.humidity_max THEN 'OPTIMAL'\n        ELSE 'OUT_OF_RANGE'\n    END AS humidity_status,\n    ROUND(a.avg_light_lux, 0)::double precision AS avg_light_lux,\n    a.window_end AS last_window_utc\nFROM rt_zone_aggregates a\nLEFT JOIN dim_zone dz ON a.zone_id = dz.zone_id\nLEFT JOIN dim_crop dc ON dz.crop_key = dc.crop_key\nWHERE a.window_size_min = 5\nORDER BY a.zone_id, a.window_end DESC;"
+          "rawSql": "SELECT DISTINCT ON (a.zone_id)\n    a.zone_id,\n    COALESCE(dc.crop_name, 'Unmapped') AS crop_name,\n    ROUND(a.avg_ph, 2)::double precision AS avg_ph,\n    CASE\n        WHEN dc.crop_code IS NULL THEN 'PENDING_SYNC'\n        WHEN a.avg_ph IS NULL THEN 'NO_DATA'\n        WHEN a.avg_ph BETWEEN dc.ph_min AND dc.ph_max THEN 'OPTIMAL'\n        ELSE 'OUT_OF_RANGE'\n    END AS ph_status,\n    ROUND(a.avg_ec, 2)::double precision AS avg_ec_ms_cm,\n    CASE\n        WHEN dc.crop_code IS NULL THEN 'PENDING_SYNC'\n        WHEN a.avg_ec IS NULL THEN 'NO_DATA'\n        WHEN a.avg_ec BETWEEN dc.ec_min AND dc.ec_max THEN 'OPTIMAL'\n        ELSE 'OUT_OF_RANGE'\n    END AS ec_status,\n    ROUND(a.avg_water_temp, 2)::double precision AS avg_water_temp_c,\n    CASE\n        WHEN dc.crop_code IS NULL THEN 'PENDING_SYNC'\n        WHEN a.avg_water_temp IS NULL THEN 'NO_DATA'\n        WHEN a.avg_water_temp BETWEEN dc.water_temp_min AND dc.water_temp_max THEN 'OPTIMAL'\n        ELSE 'OUT_OF_RANGE'\n    END AS water_temp_status,\n    ROUND(a.avg_air_temp, 2)::double precision AS avg_air_temp_c,\n    CASE\n        WHEN dc.crop_code IS NULL THEN 'PENDING_SYNC'\n        WHEN a.avg_air_temp IS NULL THEN 'NO_DATA'\n        WHEN a.avg_air_temp BETWEEN dc.air_temp_min AND dc.air_temp_max THEN 'OPTIMAL'\n        ELSE 'OUT_OF_RANGE'\n    END AS air_temp_status,\n    ROUND(a.avg_humidity, 1)::double precision AS avg_humidity_pct,\n    CASE\n        WHEN dc.crop_code IS NULL THEN 'PENDING_SYNC'\n        WHEN a.avg_humidity IS NULL THEN 'NO_DATA'\n        WHEN a.avg_humidity BETWEEN dc.humidity_min AND dc.humidity_max THEN 'OPTIMAL'\n        ELSE 'OUT_OF_RANGE'\n    END AS humidity_status,\n    ROUND(a.avg_light_lux, 0)::double precision AS avg_light_lux,\n    a.window_end AS last_window_utc\nFROM rt_zone_aggregates a\nLEFT JOIN dim_zone dz ON a.zone_id = dz.zone_id\nLEFT JOIN dim_crop dc ON dz.crop_key = dc.crop_key\nWHERE a.window_size_min = 5\n  AND a.zone_id IN (${zone:sqlstring})\nORDER BY a.zone_id, a.window_end DESC;"
         }
       ]
     },
@@ -68,7 +90,7 @@
           "rawQuery": true,
           "editorMode": "code",
           "datasource": { "type": "postgres", "uid": "greenhouse-dw-postgres" },
-          "rawSql": "SELECT\n    window_start AS \"time\",\n    zone_id AS metric,\n    avg_ph::double precision AS avg_ph\nFROM rt_zone_aggregates\nWHERE window_size_min = 5\n  AND avg_ph IS NOT NULL\n  AND window_start >= NOW() - INTERVAL '6 hours'\nORDER BY 1 ASC;"
+          "rawSql": "SELECT\n    window_start AS \"time\",\n    zone_id AS metric,\n    avg_ph::double precision AS avg_ph\nFROM rt_zone_aggregates\nWHERE window_size_min = 5\n  AND avg_ph IS NOT NULL\n  AND $__timeFilter(window_start)\n  AND zone_id IN (${zone:sqlstring})\nORDER BY 1 ASC;"
         }
       ]
     },
@@ -86,7 +108,7 @@
           "rawQuery": true,
           "editorMode": "code",
           "datasource": { "type": "postgres", "uid": "greenhouse-dw-postgres" },
-          "rawSql": "SELECT\n    window_start AS \"time\",\n    zone_id AS metric,\n    avg_ec::double precision AS avg_ec\nFROM rt_zone_aggregates\nWHERE window_size_min = 5\n  AND avg_ec IS NOT NULL\n  AND window_start >= NOW() - INTERVAL '6 hours'\nORDER BY 1 ASC;"
+          "rawSql": "SELECT\n    window_start AS \"time\",\n    zone_id AS metric,\n    avg_ec::double precision AS avg_ec\nFROM rt_zone_aggregates\nWHERE window_size_min = 5\n  AND avg_ec IS NOT NULL\n  AND $__timeFilter(window_start)\n  AND zone_id IN (${zone:sqlstring})\nORDER BY 1 ASC;"
         }
       ]
     },
@@ -104,7 +126,7 @@
           "rawQuery": true,
           "editorMode": "code",
           "datasource": { "type": "postgres", "uid": "greenhouse-dw-postgres" },
-          "rawSql": "SELECT\n    window_start AS \"time\",\n    zone_id || ' pH' AS metric,\n    avg_ph::double precision AS value\nFROM rt_zone_aggregates\nWHERE window_size_min = 30\n  AND avg_ph IS NOT NULL\n  AND window_start >= NOW() - INTERVAL '6 hours'\nORDER BY 1 ASC;"
+          "rawSql": "SELECT\n    window_start AS \"time\",\n    zone_id || ' pH' AS metric,\n    avg_ph::double precision AS value\nFROM rt_zone_aggregates\nWHERE window_size_min = 30\n  AND avg_ph IS NOT NULL\n  AND $__timeFilter(window_start)\n  AND zone_id IN (${zone:sqlstring})\nORDER BY 1 ASC;"
         },
         {
           "refId": "B",
@@ -112,7 +134,7 @@
           "rawQuery": true,
           "editorMode": "code",
           "datasource": { "type": "postgres", "uid": "greenhouse-dw-postgres" },
-          "rawSql": "SELECT\n    window_start AS \"time\",\n    zone_id || ' EC' AS metric,\n    avg_ec::double precision AS value\nFROM rt_zone_aggregates\nWHERE window_size_min = 30\n  AND avg_ec IS NOT NULL\n  AND window_start >= NOW() - INTERVAL '6 hours'\nORDER BY 1 ASC;"
+          "rawSql": "SELECT\n    window_start AS \"time\",\n    zone_id || ' EC' AS metric,\n    avg_ec::double precision AS value\nFROM rt_zone_aggregates\nWHERE window_size_min = 30\n  AND avg_ec IS NOT NULL\n  AND $__timeFilter(window_start)\n  AND zone_id IN (${zone:sqlstring})\nORDER BY 1 ASC;"
         }
       ]
     },
@@ -130,7 +152,7 @@
           "rawQuery": true,
           "editorMode": "code",
           "datasource": { "type": "postgres", "uid": "greenhouse-dw-postgres" },
-          "rawSql": "SELECT\n    window_start AS \"time\",\n    zone_id || ' Air Temp (C)' AS metric,\n    avg_air_temp::double precision AS value\nFROM rt_zone_aggregates\nWHERE window_size_min = 30\n  AND avg_air_temp IS NOT NULL\n  AND window_start >= NOW() - INTERVAL '6 hours'\nORDER BY 1 ASC;"
+          "rawSql": "SELECT\n    window_start AS \"time\",\n    zone_id || ' Air Temp (C)' AS metric,\n    avg_air_temp::double precision AS value\nFROM rt_zone_aggregates\nWHERE window_size_min = 30\n  AND avg_air_temp IS NOT NULL\n  AND $__timeFilter(window_start)\n  AND zone_id IN (${zone:sqlstring})\nORDER BY 1 ASC;"
         },
         {
           "refId": "B",
@@ -138,7 +160,7 @@
           "rawQuery": true,
           "editorMode": "code",
           "datasource": { "type": "postgres", "uid": "greenhouse-dw-postgres" },
-          "rawSql": "SELECT\n    window_start AS \"time\",\n    zone_id || ' Humidity (%)' AS metric,\n    avg_humidity::double precision AS value\nFROM rt_zone_aggregates\nWHERE window_size_min = 30\n  AND avg_humidity IS NOT NULL\n  AND window_start >= NOW() - INTERVAL '6 hours'\nORDER BY 1 ASC;"
+          "rawSql": "SELECT\n    window_start AS \"time\",\n    zone_id || ' Humidity (%)' AS metric,\n    avg_humidity::double precision AS value\nFROM rt_zone_aggregates\nWHERE window_size_min = 30\n  AND avg_humidity IS NOT NULL\n  AND $__timeFilter(window_start)\n  AND zone_id IN (${zone:sqlstring})\nORDER BY 1 ASC;"
         }
       ]
     },
@@ -156,7 +178,7 @@
           "rawQuery": true,
           "editorMode": "code",
           "datasource": { "type": "postgres", "uid": "greenhouse-dw-postgres" },
-          "rawSql": "SELECT\n    zone_id,\n    SUM(CASE WHEN ph_out_of_range THEN 1 ELSE 0 END)::bigint AS ph_out_of_range_minutes,\n    SUM(CASE WHEN ec_out_of_range THEN 1 ELSE 0 END)::bigint AS ec_out_of_range_minutes\nFROM rt_out_of_range_minutes\nGROUP BY zone_id\nORDER BY zone_id ASC;"
+          "rawSql": "SELECT\n    zone_id,\n    SUM(CASE WHEN ph_out_of_range THEN 1 ELSE 0 END)::bigint AS ph_out_of_range_minutes,\n    SUM(CASE WHEN ec_out_of_range THEN 1 ELSE 0 END)::bigint AS ec_out_of_range_minutes\nFROM rt_out_of_range_minutes\nWHERE $__timeFilter(bucket_minute)\n  AND zone_id IN (${zone:sqlstring})\nGROUP BY zone_id\nORDER BY zone_id ASC;"
         }
       ]
     },
@@ -191,7 +213,7 @@
           "rawQuery": true,
           "editorMode": "code",
           "datasource": { "type": "postgres", "uid": "greenhouse-dw-postgres" },
-          "rawSql": "SELECT\n    triggered_at,\n    zone_id,\n    device_id,\n    crop_code,\n    metric_name,\n    observed_value::double precision AS observed_value,\n    threshold_min::double precision AS threshold_min,\n    threshold_max::double precision AS threshold_max,\n    severity,\n    alert_id\nFROM rt_alerts\nORDER BY triggered_at DESC\nLIMIT 50;"
+          "rawSql": "SELECT\n    triggered_at,\n    zone_id,\n    device_id,\n    crop_code,\n    metric_name,\n    observed_value::double precision AS observed_value,\n    threshold_min::double precision AS threshold_min,\n    threshold_max::double precision AS threshold_max,\n    severity,\n    alert_id\nFROM rt_alerts\nWHERE zone_id IN (${zone:sqlstring})\nORDER BY triggered_at DESC\nLIMIT 50;"
         }
       ]
     },
@@ -226,7 +248,7 @@
           "rawQuery": true,
           "editorMode": "code",
           "datasource": { "type": "postgres", "uid": "greenhouse-dw-postgres" },
-          "rawSql": "SELECT\n    r.created_at,\n    r.rec_id,\n    r.zone_id,\n    r.pump_device_id,\n    r.recommendation_type,\n    r.trigger_metric,\n    r.trigger_avg_value::double precision AS trigger_avg_value,\n    r.threshold_min::double precision AS threshold_min,\n    r.threshold_max::double precision AS threshold_max,\n    r.sample_count,\n    r.recommended_dose_ml::double precision AS recommended_dose_ml,\n    r.window_start,\n    r.window_end,\n    r.cooldown_until,\n    CASE WHEN COALESCE(c.cooldown_until, r.cooldown_until) > NOW() THEN 'ACTIVE' ELSE 'READY' END AS cooldown_status,\n    GREATEST(0, ROUND(EXTRACT(EPOCH FROM (COALESCE(c.cooldown_until, r.cooldown_until) - NOW())))::bigint) AS cooldown_remaining_seconds\nFROM rt_recommendations r\nLEFT JOIN rt_recommendation_cooldown c\n    ON r.zone_id = c.zone_id AND r.recommendation_type = c.recommendation_type\nORDER BY r.created_at DESC\nLIMIT 50;"
+          "rawSql": "WITH ranked_recommendations AS (\n    SELECT\n        r.*,\n        ROW_NUMBER() OVER (\n            PARTITION BY r.zone_id, r.recommendation_type\n            ORDER BY r.created_at DESC\n        ) AS rec_rank\n    FROM rt_recommendations r\n)\nSELECT\n    r.created_at,\n    r.rec_id,\n    r.zone_id,\n    r.pump_device_id,\n    r.recommendation_type,\n    r.trigger_metric,\n    r.trigger_avg_value::double precision AS trigger_avg_value,\n    r.threshold_min::double precision AS threshold_min,\n    r.threshold_max::double precision AS threshold_max,\n    r.sample_count,\n    r.recommended_dose_ml::double precision AS recommended_dose_ml,\n    r.window_start,\n    r.window_end,\n    r.cooldown_until,\n    CASE\n        WHEN (CASE WHEN r.rec_rank = 1 THEN COALESCE(c.cooldown_until, r.cooldown_until) ELSE r.cooldown_until END) > NOW()\n        THEN 'ACTIVE'\n        ELSE 'READY'\n    END AS cooldown_status,\n    GREATEST(\n        0,\n        ROUND(\n            EXTRACT(\n                EPOCH FROM (\n                    (CASE WHEN r.rec_rank = 1 THEN COALESCE(c.cooldown_until, r.cooldown_until) ELSE r.cooldown_until END) - NOW()\n                )\n            )\n        )::bigint\n    ) AS cooldown_remaining_seconds\nFROM ranked_recommendations r\nLEFT JOIN rt_recommendation_cooldown c\n    ON r.zone_id = c.zone_id AND r.recommendation_type = c.recommendation_type\nWHERE r.zone_id IN (${zone:sqlstring})\nORDER BY r.created_at DESC\nLIMIT 50;"
         }
       ]
     }

@@ -19,7 +19,7 @@ def _assert_no_avoided_terms(text: str, source_name: str) -> None:
 
 def test_project_readme_covers_setup_ports_testing_tuning_and_glossary() -> None:
     readme = PROJECT_ROOT / "README.md"
-    assert readme.exists(), "Project Akhir/PID-D-03/README.md must exist"
+    assert readme.exists(), "Tugas-akhir/repo/PID-D-03/README.md must exist"
     content = readme.read_text(encoding="utf-8")
 
     required_tokens = (
@@ -49,7 +49,7 @@ def test_project_readme_covers_setup_ports_testing_tuning_and_glossary() -> None
 
 def test_laporan_covers_seven_mandatory_sections_actual_data_and_glossary() -> None:
     laporan = PROJECT_ROOT / "laporan.md"
-    assert laporan.exists(), "Project Akhir/PID-D-03/laporan.md must exist"
+    assert laporan.exists(), "Tugas-akhir/repo/PID-D-03/laporan.md must exist"
     content = laporan.read_text(encoding="utf-8")
 
     expected_devices = [
@@ -175,3 +175,14 @@ def test_pid_d_03_identity_and_w6_submission_placeholders() -> None:
     assert reflection_files, "At least one reflection markdown file must exist in refleksi/"
     for refl_path in reflection_files:
         _assert_no_avoided_terms(refl_path.read_text(encoding="utf-8"), f"refleksi/{refl_path.name}")
+
+
+def test_github_actions_ci_workflow_runs_offline_pytest() -> None:
+    import yaml
+
+    ci_path = PROJECT_ROOT / ".github" / "workflows" / "ci.yml"
+    assert ci_path.is_file(), ".github/workflows/ci.yml must exist"
+    workflow = yaml.safe_load(ci_path.read_text(encoding="utf-8"))
+    steps = workflow["jobs"]["offline-tests"]["steps"]
+    run_cmds = "\n".join(str(step.get("run", "")) for step in steps)
+    assert 'pytest -m "not integration"' in run_cmds

@@ -26,6 +26,26 @@ _ALERT_THRESHOLD_FIELDS: Dict[str, Tuple[str, str]] = {
     "humidity_pct": ("humidity_min", "humidity_max"),
 }
 
+_SEVERITY_RANK: Dict[str, int] = {
+    "medium": 1,
+    "high": 2,
+}
+
+
+def normalize_utc(ts: datetime) -> datetime:
+    """Interpret naive datetimes as UTC and convert aware datetimes to UTC."""
+    if ts.tzinfo is None:
+        return ts.replace(tzinfo=timezone.utc)
+    return ts.astimezone(timezone.utc)
+
+
+def _alert_deviation(observed: float, low: float, high: float) -> float:
+    if observed < low:
+        return low - observed
+    if observed > high:
+        return observed - high
+    return 0.0
+
 
 @dataclass(frozen=True)
 class AlertEvent:
@@ -41,6 +61,21 @@ class AlertEvent:
     threshold_max: float
     severity: str
     triggered_at: datetime
+
+    def to_dict(self) -> Dict[str, Any]:
+        """Serialize all Alert fields into JSON-compatible primitives."""
+        return {
+            "alert_id": self.alert_id,
+            "zone_id": self.zone_id,
+            "device_id": self.device_id,
+            "crop_code": self.crop_code,
+            "metric_name": self.metric_name,
+            "observed_value": self.observed_value,
+            "threshold_min": self.threshold_min,
+            "threshold_max": self.threshold_max,
+            "severity": self.severity,
+            "triggered_at": normalize_utc(self.triggered_at).isoformat(),
+        }
 
 
 @dataclass(frozen=True)
@@ -216,6 +251,15 @@ def evaluate_alerts(
             deviation = (low - val) if val < low else (val - high)
             severity = "high" if deviation > 0.25 * span else "medium"
             alert_id = f"{reading.device_id}:{metric}:{bucket_minute.strftime('%Y%m%d%H%M')}"
+            existing = alerts_by_id.get(alert_id)
+            if existing is not None:
+                existing_rank = _SEVERITY_RANK.get(existing.severity, 0)
+                new_rank = _SEVERITY_RANK.get(severity, 0)
+                existing_dev = _alert_deviation(
+                    existing.observed_value, existing.threshold_min, existing.threshold_max
+                )
+                if existing_rank > new_rank or (existing_rank == new_rank and existing_dev > deviation):
+                    continue
             alerts_by_id[alert_id] = AlertEvent(
                 alert_id=alert_id,
                 zone_id=reading.zone_id,
@@ -327,16 +371,44 @@ def compute_out_of_range_minutes(
     return results
 
 
+def filter_future_skew_readings(
+    readings: Iterable[CleanedReading],
+    now_utc: datetime,
+    max_future_skew_minutes: int = 5,
+) -> List[CleanedReading]:
+    """Drop readings whose timestamps exceed now_utc + max_future_skew_minutes."""
+    max_allowed_ts = normalize_utc(now_utc) + timedelta(minutes=max_future_skew_minutes)
+    return [
+        reading
+        for reading in readings
+        if normalize_utc(reading.event_time_utc) <= max_allowed_ts
+    ]
+
+
 class RollingWindowStore:
     """In-memory deduplicating sliding buffer for rolling 5/10/30-minute windows."""
 
-    def __init__(self, retention_minutes: int = 60) -> None:
+    def __init__(self, retention_minutes: int = 60, max_future_skew_minutes: int = 5) -> None:
         self.retention_minutes = retention_minutes
+        self.max_future_skew_minutes = max_future_skew_minutes
         self._items: Dict[Tuple[str, datetime, str], CleanedReading] = {}
 
-    def add_and_prune(self, new_readings: Iterable[CleanedReading]) -> List[CleanedReading]:
+    def add_and_prune(
+        self,
+        new_readings: Iterable[CleanedReading],
+        now_utc: Optional[datetime] = None,
+    ) -> List[CleanedReading]:
         """Insert cleaned readings, deduplicate, prune expired entries, and return retained list."""
-        for reading in new_readings:
+        filtered = (
+            filter_future_skew_readings(
+                new_readings,
+                now_utc=now_utc,
+                max_future_skew_minutes=self.max_future_skew_minutes,
+            )
+            if now_utc is not None
+            else new_readings
+        )
+        for reading in filtered:
             dedup_key = (reading.device_id, reading.event_time_utc, reading.device_type)
             self._items.setdefault(dedup_key, reading)
 

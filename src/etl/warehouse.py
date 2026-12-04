@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+from datetime import datetime
+import logging
 import os
-from typing import Any, Dict, List, Optional, Sequence
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import psycopg2
 from psycopg2.extras import execute_values
@@ -20,6 +22,8 @@ from src.etl.models import (
 from src.etl.sources import retry_connect
 from src.spark.dosing_rules import DosingRecommendation, normalize_utc
 from src.spark.processor import AlertEvent
+
+logger = logging.getLogger(__name__)
 
 SQL_ZONE_MOST_OUT_OF_RANGE = """
 SELECT
@@ -112,7 +116,7 @@ class WarehouseLoader:
             raise
 
     def sync_master_dimensions(self, catalog: MasterCatalog) -> DimensionKeys:
-        """Upsert dim_crop, dim_zone, and dim_device idempotently and return surrogate keys."""
+        """Upsert dim_crop, dim_zone, and dim_device atomically and return surrogate keys."""
         crop_sql = """
             INSERT INTO dim_crop (
                 crop_code, crop_name,
@@ -153,13 +157,6 @@ class WarehouseLoader:
             )
             for c in catalog.crops
         ]
-        self._execute_upsert(
-            crop_sql,
-            crop_values,
-            template="(%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, NOW())",
-        )
-        crop_keys = self._fetch_key_map("SELECT crop_code, crop_key FROM dim_crop")
-
         zone_sql = """
             INSERT INTO dim_zone (
                 zone_id, zone_name, crop_key, reservoir_capacity_l, updated_at
@@ -170,18 +167,6 @@ class WarehouseLoader:
                 reservoir_capacity_l = EXCLUDED.reservoir_capacity_l,
                 updated_at = NOW()
         """
-        zone_values = [
-            (z.zone_id, z.zone_name, crop_keys[z.crop_code], z.reservoir_capacity_l)
-            for z in catalog.zones
-            if z.crop_code in crop_keys
-        ]
-        self._execute_upsert(
-            zone_sql,
-            zone_values,
-            template="(%s, %s, %s, %s, NOW())",
-        )
-        zone_keys = self._fetch_key_map("SELECT zone_id, zone_key FROM dim_zone")
-
         device_sql = """
             INSERT INTO dim_device (
                 device_id, device_type, zone_id, installed_at, updated_at
@@ -196,12 +181,46 @@ class WarehouseLoader:
             (d.device_id, d.device_type, d.zone_id, d.installed_at)
             for d in catalog.devices
         ]
-        self._execute_upsert(
-            device_sql,
-            device_values,
-            template="(%s, %s, %s, %s, NOW())",
-        )
-        device_keys = self._fetch_key_map("SELECT device_id, device_key FROM dim_device")
+
+        try:
+            self._execute_upsert(
+                crop_sql,
+                crop_values,
+                template="(%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, NOW())",
+                commit=False,
+            )
+            crop_keys = self._fetch_key_map("SELECT crop_code, crop_key FROM dim_crop")
+
+            zone_values = [
+                (z.zone_id, z.zone_name, crop_keys[z.crop_code], z.reservoir_capacity_l)
+                for z in catalog.zones
+                if z.crop_code in crop_keys
+            ]
+            dropped_zones = len(catalog.zones) - len(zone_values)
+            if dropped_zones > 0:
+                logger.warning(
+                    "sync_master_dimensions dropped_unmapped_rows=%d for dim_zone (missing crop_code)",
+                    dropped_zones,
+                )
+            self._execute_upsert(
+                zone_sql,
+                zone_values,
+                template="(%s, %s, %s, %s, NOW())",
+                commit=False,
+            )
+            zone_keys = self._fetch_key_map("SELECT zone_id, zone_key FROM dim_zone")
+
+            self._execute_upsert(
+                device_sql,
+                device_values,
+                template="(%s, %s, %s, %s, NOW())",
+                commit=False,
+            )
+            device_keys = self._fetch_key_map("SELECT device_id, device_key FROM dim_device")
+            self._conn.commit()
+        except Exception:
+            self._conn.rollback()
+            raise
 
         return DimensionKeys(crops=crop_keys, zones=zone_keys, devices=device_keys)
 
@@ -209,6 +228,89 @@ class WarehouseLoader:
         with self._conn.cursor() as cur:
             cur.execute(sql)
             return {str(row[0]): int(row[1]) for row in cur.fetchall()}
+
+    def fetch_dimension_keys(self) -> DimensionKeys:
+        """Fetch existing surrogate keys for dim_crop, dim_zone, and dim_device."""
+        crop_keys = self._fetch_key_map("SELECT crop_code, crop_key FROM dim_crop")
+        zone_keys = self._fetch_key_map("SELECT zone_id, zone_key FROM dim_zone")
+        device_keys = self._fetch_key_map("SELECT device_id, device_key FROM dim_device")
+        return DimensionKeys(crops=crop_keys, zones=zone_keys, devices=device_keys)
+
+    def prune_realtime_tables(self, retention_hours: int = 48) -> Dict[str, int]:
+        """Delete expired rows from Spark serving rt_* tables in a single transaction."""
+        targets = (
+            ("rt_zone_aggregates", "window_end"),
+            ("rt_alerts", "triggered_at"),
+            ("rt_out_of_range_minutes", "bucket_minute"),
+            ("rt_recommendations", "created_at"),
+        )
+        deleted: Dict[str, int] = {}
+        try:
+            with self._conn.cursor() as cur:
+                for table_name, ts_col in targets:
+                    cur.execute(
+                        f"DELETE FROM {table_name} WHERE {ts_col} < NOW() - (%s * INTERVAL '1 hour')",
+                        (retention_hours,),
+                    )
+                    deleted[table_name] = max(0, int(cur.rowcount or 0))
+            self._conn.commit()
+        except Exception:
+            self._conn.rollback()
+            raise
+        return deleted
+
+    def get_etl_watermark(
+        self,
+        source: str,
+    ) -> Optional[Tuple[Optional[str], Optional[datetime]]]:
+        """Return (last_run_id, last_ingested_at) for a source, or None if not recorded."""
+        try:
+            with self._conn.cursor() as cur:
+                cur.execute(
+                    "SELECT last_run_id, last_ingested_at FROM etl_watermark WHERE source = %s",
+                    (source,),
+                )
+                row = cur.fetchone()
+        except Exception as exc:
+            logger.warning("get_etl_watermark failed for source=%s: %s", source, exc)
+            try:
+                self._conn.rollback()
+            except Exception:
+                pass
+            return None
+        if row is None:
+            return None
+        last_run_id = str(row[0]) if row[0] is not None else None
+        last_ingested_at = normalize_utc(row[1]) if row[1] is not None else None
+        return last_run_id, last_ingested_at
+
+    def upsert_etl_watermark(
+        self,
+        source: str,
+        last_run_id: Optional[str],
+        last_ingested_at: Optional[datetime],
+        commit: bool = True,
+    ) -> None:
+        """Persist incremental ETL watermark monotonically for a source."""
+        normalized_ts = normalize_utc(last_ingested_at) if last_ingested_at is not None else None
+        sql = """
+            INSERT INTO etl_watermark (
+                source, last_run_id, last_ingested_at, updated_at
+            ) VALUES (%s, %s, %s, NOW())
+            ON CONFLICT (source) DO UPDATE SET
+                last_run_id = COALESCE(EXCLUDED.last_run_id, etl_watermark.last_run_id),
+                last_ingested_at = GREATEST(etl_watermark.last_ingested_at, EXCLUDED.last_ingested_at),
+                updated_at = NOW()
+        """
+        try:
+            with self._conn.cursor() as cur:
+                cur.execute(sql, (source, last_run_id, normalized_ts))
+            if commit:
+                self._conn.commit()
+        except Exception:
+            if commit:
+                self._conn.rollback()
+            raise
 
     def upsert_dim_time(
         self,
@@ -246,7 +348,11 @@ class WarehouseLoader:
         ]
         return self._execute_upsert(sql, values, commit=commit)
 
-    def upsert_dq_audit_summary(self, audit_rows: Sequence[DqAuditRow]) -> int:
+    def upsert_dq_audit_summary(
+        self,
+        audit_rows: Sequence[DqAuditRow],
+        commit: bool = True,
+    ) -> int:
         """Upsert Data Quality Audit reconciliation rows keyed by (run_id, source, dirty_type)."""
         sql = """
             INSERT INTO dq_audit_summary (
@@ -273,7 +379,7 @@ class WarehouseLoader:
             )
             for row in audit_rows
         ]
-        return self._execute_upsert(sql, values)
+        return self._execute_upsert(sql, values, commit=commit)
 
     def upsert_fact_zone_hourly(
         self,
@@ -328,6 +434,12 @@ class WarehouseLoader:
             for f in facts
             if f.zone_id in zone_keys
         ]
+        dropped = len(facts) - len(values)
+        if dropped > 0:
+            logger.warning(
+                "upsert_fact_zone_hourly dropped_unmapped_rows=%d (missing zone_key)",
+                dropped,
+            )
         return self._execute_upsert(
             sql,
             values,
@@ -354,11 +466,23 @@ class WarehouseLoader:
                 crop_key = EXCLUDED.crop_key,
                 device_key = EXCLUDED.device_key,
                 metric_name = EXCLUDED.metric_name,
-                observed_value = EXCLUDED.observed_value,
+                observed_value = CASE
+                    WHEN fact_alert.severity = 'high' AND EXCLUDED.severity <> 'high'
+                    THEN fact_alert.observed_value
+                    ELSE EXCLUDED.observed_value
+                END,
                 threshold_min = EXCLUDED.threshold_min,
                 threshold_max = EXCLUDED.threshold_max,
-                severity = EXCLUDED.severity,
-                triggered_at = EXCLUDED.triggered_at
+                severity = CASE
+                    WHEN fact_alert.severity = 'high' OR EXCLUDED.severity = 'high'
+                    THEN 'high'
+                    ELSE EXCLUDED.severity
+                END,
+                triggered_at = CASE
+                    WHEN fact_alert.severity = 'high' AND EXCLUDED.severity <> 'high'
+                    THEN fact_alert.triggered_at
+                    ELSE EXCLUDED.triggered_at
+                END
         """
         values = [
             (
@@ -381,6 +505,12 @@ class WarehouseLoader:
                 and a.device_id in dim_keys.devices
             )
         ]
+        dropped = len(alerts) - len(values)
+        if dropped > 0:
+            logger.warning(
+                "upsert_fact_alerts dropped_unmapped_rows=%d (missing dimension key)",
+                dropped,
+            )
         return self._execute_upsert(sql, values, commit=commit)
 
     def upsert_fact_recommendations(
@@ -445,6 +575,12 @@ class WarehouseLoader:
                     normalize_utc(r.created_at),
                 )
             )
+        dropped = len(recommendations) - len(values)
+        if dropped > 0:
+            logger.warning(
+                "upsert_fact_recommendations dropped_unmapped_rows=%d (missing dimension key)",
+                dropped,
+            )
         return self._execute_upsert(sql, values, commit=commit)
 
     def load_star_schema_bundle(
@@ -452,8 +588,9 @@ class WarehouseLoader:
         bundle: StarSchemaBundle,
         catalog: MasterCatalog,
         dim_keys: DimensionKeys,
+        audit_rows: Optional[Sequence[DqAuditRow]] = None,
     ) -> Dict[str, int]:
-        """Load dim_time and all Star Schema fact tables in a single atomic transaction."""
+        """Load dim_time, all Star Schema fact tables, and optional DQ audit rows atomically."""
         try:
             dim_time_count = self.upsert_dim_time(bundle.dim_time_rows, commit=False)
             hourly_count = self.upsert_fact_zone_hourly(
@@ -472,6 +609,8 @@ class WarehouseLoader:
                 zone_to_crop_code=catalog.zone_to_crop_code(),
                 commit=False,
             )
+            if audit_rows is not None:
+                self.upsert_dq_audit_summary(audit_rows, commit=False)
             self._conn.commit()
         except Exception:
             self._conn.rollback()

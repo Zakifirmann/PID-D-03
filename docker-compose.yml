@@ -155,12 +155,19 @@ services:
         condition: service_healthy
       mongodb:
         condition: service_healthy
+      mysql:
+        condition: service_healthy
     environment:
       MQTT_HOST: ${MQTT_HOST:-mosquitto}
       MQTT_PORT: ${MQTT_PORT:-1883}
       MQTT_TOPIC_PREFIX: ${MQTT_TOPIC_PREFIX:-greenhouse/sensors}
       SIM_RATE_HZ: ${SIM_RATE_HZ:-1.0}
       SIM_DIRTY_RATE: ${SIM_DIRTY_RATE:-0.05}
+      MYSQL_HOST: ${MYSQL_HOST:-mysql}
+      MYSQL_PORT: ${MYSQL_PORT:-3306}
+      MYSQL_DATABASE: ${MYSQL_DATABASE:-greenhouse_master}
+      MYSQL_USER: ${MYSQL_USER:-pid_user}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:-changeme_mysql_user}
       MONGO_HOST: ${MONGO_HOST:-mongodb}
       MONGO_PORT: ${MONGO_PORT:-27017}
       MONGO_INITDB_ROOT_USERNAME: ${MONGO_INITDB_ROOT_USERNAME:-root}
@@ -188,6 +195,7 @@ services:
       MQTT_TOPIC_PREFIX: ${MQTT_TOPIC_PREFIX:-greenhouse/sensors}
       KAFKA_BOOTSTRAP_SERVERS: ${KAFKA_BOOTSTRAP_SERVERS:-kafka:29092}
       KAFKA_TOPIC_RAW: ${KAFKA_TOPIC_RAW:-greenhouse.telemetry.raw}
+      KAFKA_TOPIC_ALERTS: ${KAFKA_TOPIC_ALERTS:-greenhouse.alerts}
       KAFKA_TOPIC_RECOMMENDATIONS: ${KAFKA_TOPIC_RECOMMENDATIONS:-greenhouse.recommendations}
     networks:
       - greenhouse_net
@@ -234,8 +242,10 @@ services:
     environment:
       KAFKA_BOOTSTRAP_SERVERS: ${KAFKA_BOOTSTRAP_SERVERS:-kafka:29092}
       KAFKA_TOPIC_RAW: ${KAFKA_TOPIC_RAW:-greenhouse.telemetry.raw}
+      KAFKA_TOPIC_ALERTS: ${KAFKA_TOPIC_ALERTS:-greenhouse.alerts}
       KAFKA_TOPIC_RECOMMENDATIONS: ${KAFKA_TOPIC_RECOMMENDATIONS:-greenhouse.recommendations}
       COOLDOWN_MINUTES: ${COOLDOWN_MINUTES:-15}
+      DOSING_MIN_SAMPLES: ${DOSING_MIN_SAMPLES:-3}
       MYSQL_HOST: ${MYSQL_HOST:-mysql}
       MYSQL_PORT: ${MYSQL_PORT:-3306}
       MYSQL_DATABASE: ${MYSQL_DATABASE:-greenhouse_master}
@@ -335,9 +345,11 @@ services:
       WAREHOUSE_USER: ${WAREHOUSE_USER:-dw_user}
       WAREHOUSE_PASSWORD: ${WAREHOUSE_PASSWORD:-changeme_dw_pass}
       COOLDOWN_MINUTES: ${COOLDOWN_MINUTES:-15}
+      DOSING_MIN_SAMPLES: ${DOSING_MIN_SAMPLES:-3}
+      RT_RETENTION_HOURS: ${RT_RETENTION_HOURS:-48}
       ETL_STAGING_DIR: /tmp/greenhouse_etl
     healthcheck:
-      test: ["CMD-SHELL", "curl --fail --silent http://localhost:8080/health >/dev/null"]
+      test: ["CMD-SHELL", "python -c \"import json, sys, urllib.request; d = json.loads(urllib.request.urlopen('http://localhost:8080/health', timeout=5).read().decode()); sys.exit(0 if d.get('metadatabase', {}).get('status') == 'healthy' and d.get('scheduler', {}).get('status') == 'healthy' else 1)\""]
       interval: 15s
       timeout: 10s
       retries: 10

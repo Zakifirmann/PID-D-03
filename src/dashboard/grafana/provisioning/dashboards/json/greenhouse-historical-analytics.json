@@ -11,6 +11,27 @@
     "from": "now-7d",
     "to": "now"
   },
+  "templating": {
+    "list": [
+      {
+        "name": "zone",
+        "label": "Zone",
+        "type": "query",
+        "datasource": { "type": "postgres", "uid": "greenhouse-dw-postgres" },
+        "query": "SELECT zone_id FROM dim_zone UNION SELECT DISTINCT zone_id FROM rt_zone_aggregates UNION SELECT unnest(ARRAY['BED-01','BED-02','BED-03','BED-04']) ORDER BY 1;",
+        "definition": "SELECT zone_id FROM dim_zone UNION SELECT DISTINCT zone_id FROM rt_zone_aggregates UNION SELECT unnest(ARRAY['BED-01','BED-02','BED-03','BED-04']) ORDER BY 1;",
+        "includeAll": true,
+        "multi": true,
+        "refresh": 1,
+        "sort": 1,
+        "current": {
+          "selected": true,
+          "text": ["All"],
+          "value": ["$__all"]
+        }
+      }
+    ]
+  },
   "panels": [
     {
       "id": 1,
@@ -26,7 +47,7 @@
           "rawQuery": true,
           "editorMode": "code",
           "datasource": { "type": "postgres", "uid": "greenhouse-dw-postgres" },
-          "rawSql": "SELECT\n    dt.full_timestamp_utc AS \"time\",\n    dz.zone_id AS metric,\n    fzh.avg_ph::double precision AS avg_ph\nFROM fact_zone_hourly fzh\nJOIN dim_zone dz ON fzh.zone_key = dz.zone_key\nJOIN dim_time dt ON fzh.time_key = dt.time_key\nWHERE fzh.avg_ph IS NOT NULL\nORDER BY dt.full_timestamp_utc ASC;"
+          "rawSql": "SELECT\n    dt.full_timestamp_utc AS \"time\",\n    dz.zone_id AS metric,\n    fzh.avg_ph::double precision AS avg_ph\nFROM fact_zone_hourly fzh\nJOIN dim_zone dz ON fzh.zone_key = dz.zone_key\nJOIN dim_time dt ON fzh.time_key = dt.time_key\nWHERE fzh.avg_ph IS NOT NULL\n  AND $__timeFilter(dt.full_timestamp_utc)\n  AND dz.zone_id IN (${zone:sqlstring})\nORDER BY dt.full_timestamp_utc ASC;"
         }
       ]
     },
@@ -44,7 +65,7 @@
           "rawQuery": true,
           "editorMode": "code",
           "datasource": { "type": "postgres", "uid": "greenhouse-dw-postgres" },
-          "rawSql": "SELECT\n    dt.full_timestamp_utc AS \"time\",\n    dz.zone_id AS metric,\n    fzh.avg_ec::double precision AS avg_ec\nFROM fact_zone_hourly fzh\nJOIN dim_zone dz ON fzh.zone_key = dz.zone_key\nJOIN dim_time dt ON fzh.time_key = dt.time_key\nWHERE fzh.avg_ec IS NOT NULL\nORDER BY dt.full_timestamp_utc ASC;"
+          "rawSql": "SELECT\n    dt.full_timestamp_utc AS \"time\",\n    dz.zone_id AS metric,\n    fzh.avg_ec::double precision AS avg_ec\nFROM fact_zone_hourly fzh\nJOIN dim_zone dz ON fzh.zone_key = dz.zone_key\nJOIN dim_time dt ON fzh.time_key = dt.time_key\nWHERE fzh.avg_ec IS NOT NULL\n  AND $__timeFilter(dt.full_timestamp_utc)\n  AND dz.zone_id IN (${zone:sqlstring})\nORDER BY dt.full_timestamp_utc ASC;"
         }
       ]
     },
@@ -62,7 +83,7 @@
           "rawQuery": true,
           "editorMode": "code",
           "datasource": { "type": "postgres", "uid": "greenhouse-dw-postgres" },
-          "rawSql": "SELECT\n    dt.full_timestamp_utc AS \"time\",\n    dz.zone_id AS metric,\n    fzh.avg_light_lux::double precision AS avg_light_lux\nFROM fact_zone_hourly fzh\nJOIN dim_zone dz ON fzh.zone_key = dz.zone_key\nJOIN dim_time dt ON fzh.time_key = dt.time_key\nWHERE fzh.avg_light_lux IS NOT NULL\nORDER BY dt.full_timestamp_utc ASC;"
+          "rawSql": "SELECT\n    dt.full_timestamp_utc AS \"time\",\n    dz.zone_id AS metric,\n    fzh.avg_light_lux::double precision AS avg_light_lux\nFROM fact_zone_hourly fzh\nJOIN dim_zone dz ON fzh.zone_key = dz.zone_key\nJOIN dim_time dt ON fzh.time_key = dt.time_key\nWHERE fzh.avg_light_lux IS NOT NULL\n  AND $__timeFilter(dt.full_timestamp_utc)\n  AND dz.zone_id IN (${zone:sqlstring})\nORDER BY dt.full_timestamp_utc ASC;"
         }
       ]
     },
@@ -80,7 +101,7 @@
           "rawQuery": true,
           "editorMode": "code",
           "datasource": { "type": "postgres", "uid": "greenhouse-dw-postgres" },
-          "rawSql": "SELECT\n    dt.full_timestamp_utc AS \"time\",\n    dz.zone_id || ' Air Temp (C)' AS metric,\n    fzh.avg_air_temp::double precision AS value\nFROM fact_zone_hourly fzh\nJOIN dim_zone dz ON fzh.zone_key = dz.zone_key\nJOIN dim_time dt ON fzh.time_key = dt.time_key\nWHERE fzh.avg_air_temp IS NOT NULL\nORDER BY dt.full_timestamp_utc ASC;"
+          "rawSql": "SELECT\n    dt.full_timestamp_utc AS \"time\",\n    dz.zone_id || ' Air Temp (C)' AS metric,\n    fzh.avg_air_temp::double precision AS value\nFROM fact_zone_hourly fzh\nJOIN dim_zone dz ON fzh.zone_key = dz.zone_key\nJOIN dim_time dt ON fzh.time_key = dt.time_key\nWHERE fzh.avg_air_temp IS NOT NULL\n  AND $__timeFilter(dt.full_timestamp_utc)\n  AND dz.zone_id IN (${zone:sqlstring})\nORDER BY dt.full_timestamp_utc ASC;"
         },
         {
           "refId": "B",
@@ -88,7 +109,7 @@
           "rawQuery": true,
           "editorMode": "code",
           "datasource": { "type": "postgres", "uid": "greenhouse-dw-postgres" },
-          "rawSql": "SELECT\n    dt.full_timestamp_utc AS \"time\",\n    dz.zone_id || ' Humidity (%)' AS metric,\n    fzh.avg_humidity::double precision AS value\nFROM fact_zone_hourly fzh\nJOIN dim_zone dz ON fzh.zone_key = dz.zone_key\nJOIN dim_time dt ON fzh.time_key = dt.time_key\nWHERE fzh.avg_humidity IS NOT NULL\nORDER BY dt.full_timestamp_utc ASC;"
+          "rawSql": "SELECT\n    dt.full_timestamp_utc AS \"time\",\n    dz.zone_id || ' Humidity (%)' AS metric,\n    fzh.avg_humidity::double precision AS value\nFROM fact_zone_hourly fzh\nJOIN dim_zone dz ON fzh.zone_key = dz.zone_key\nJOIN dim_time dt ON fzh.time_key = dt.time_key\nWHERE fzh.avg_humidity IS NOT NULL\n  AND $__timeFilter(dt.full_timestamp_utc)\n  AND dz.zone_id IN (${zone:sqlstring})\nORDER BY dt.full_timestamp_utc ASC;"
         },
         {
           "refId": "C",
@@ -96,7 +117,7 @@
           "rawQuery": true,
           "editorMode": "code",
           "datasource": { "type": "postgres", "uid": "greenhouse-dw-postgres" },
-          "rawSql": "SELECT\n    dt.full_timestamp_utc AS \"time\",\n    dz.zone_id || ' Water Temp (C)' AS metric,\n    fzh.avg_water_temp::double precision AS value\nFROM fact_zone_hourly fzh\nJOIN dim_zone dz ON fzh.zone_key = dz.zone_key\nJOIN dim_time dt ON fzh.time_key = dt.time_key\nWHERE fzh.avg_water_temp IS NOT NULL\nORDER BY dt.full_timestamp_utc ASC;"
+          "rawSql": "SELECT\n    dt.full_timestamp_utc AS \"time\",\n    dz.zone_id || ' Water Temp (C)' AS metric,\n    fzh.avg_water_temp::double precision AS value\nFROM fact_zone_hourly fzh\nJOIN dim_zone dz ON fzh.zone_key = dz.zone_key\nJOIN dim_time dt ON fzh.time_key = dt.time_key\nWHERE fzh.avg_water_temp IS NOT NULL\n  AND $__timeFilter(dt.full_timestamp_utc)\n  AND dz.zone_id IN (${zone:sqlstring})\nORDER BY dt.full_timestamp_utc ASC;"
         }
       ]
     },
@@ -114,7 +135,7 @@
           "rawQuery": true,
           "editorMode": "code",
           "datasource": { "type": "postgres", "uid": "greenhouse-dw-postgres" },
-          "rawSql": "SELECT\n    dz.zone_id,\n    COALESCE(SUM(fzh.out_of_range_minutes_ph), 0)::bigint AS total_out_of_range_minutes_ph,\n    COALESCE(SUM(fzh.out_of_range_minutes_ec), 0)::bigint AS total_out_of_range_minutes_ec,\n    COALESCE(SUM(fzh.out_of_range_minutes_ph + fzh.out_of_range_minutes_ec), 0)::bigint AS total_out_of_range_minutes\nFROM dim_zone dz\nLEFT JOIN fact_zone_hourly fzh ON fzh.zone_key = dz.zone_key\nGROUP BY dz.zone_id\nORDER BY total_out_of_range_minutes DESC, dz.zone_id ASC;"
+          "rawSql": "SELECT\n    dz.zone_id,\n    COALESCE(SUM(fzh.out_of_range_minutes_ph), 0)::bigint AS total_out_of_range_minutes_ph,\n    COALESCE(SUM(fzh.out_of_range_minutes_ec), 0)::bigint AS total_out_of_range_minutes_ec,\n    COALESCE(SUM(fzh.out_of_range_minutes_ph + fzh.out_of_range_minutes_ec), 0)::bigint AS total_out_of_range_minutes\nFROM dim_zone dz\nLEFT JOIN (\n    SELECT\n        fzh.zone_key,\n        fzh.out_of_range_minutes_ph,\n        fzh.out_of_range_minutes_ec\n    FROM fact_zone_hourly fzh\n    JOIN dim_time dt ON fzh.time_key = dt.time_key\n    WHERE $__timeFilter(dt.full_timestamp_utc)\n) fzh ON fzh.zone_key = dz.zone_key\nWHERE dz.zone_id IN (${zone:sqlstring})\nGROUP BY dz.zone_id\nORDER BY total_out_of_range_minutes DESC, dz.zone_id ASC;"
         }
       ]
     },
@@ -132,7 +153,7 @@
           "rawQuery": true,
           "editorMode": "code",
           "datasource": { "type": "postgres", "uid": "greenhouse-dw-postgres" },
-          "rawSql": "SELECT\n    dt.date::text || ' | ' || dz.zone_id AS day_zone,\n    COUNT(fr.rec_id)::bigint AS recommendation_count\nFROM fact_recommendation fr\nJOIN dim_zone dz ON fr.zone_key = dz.zone_key\nJOIN dim_time dt ON fr.time_key = dt.time_key\nGROUP BY dt.date, dz.zone_id\nORDER BY dt.date ASC, dz.zone_id ASC;"
+          "rawSql": "SELECT\n    dt.date::text || ' | ' || dz.zone_id AS day_zone,\n    COUNT(fr.rec_id)::bigint AS recommendation_count\nFROM fact_recommendation fr\nJOIN dim_zone dz ON fr.zone_key = dz.zone_key\nJOIN dim_time dt ON fr.time_key = dt.time_key\nWHERE $__timeFilter(dt.full_timestamp_utc)\n  AND dz.zone_id IN (${zone:sqlstring})\nGROUP BY dt.date, dz.zone_id\nORDER BY dt.date ASC, dz.zone_id ASC;"
         }
       ]
     },
@@ -150,7 +171,7 @@
           "rawQuery": true,
           "editorMode": "code",
           "datasource": { "type": "postgres", "uid": "greenhouse-dw-postgres" },
-          "rawSql": "SELECT\n    dz.zone_id,\n    dz.zone_name,\n    dc.crop_name,\n    COALESCE(SUM(fzh.out_of_range_minutes_ph), 0)::bigint AS total_out_of_range_minutes_ph,\n    COALESCE(SUM(fzh.out_of_range_minutes_ec), 0)::bigint AS total_out_of_range_minutes_ec,\n    COALESCE(SUM(fzh.out_of_range_minutes_ph + fzh.out_of_range_minutes_ec), 0)::bigint AS total_out_of_range_minutes,\n    COALESCE(al.alert_count, 0)::bigint AS total_alerts,\n    COALESCE(rc.rec_count, 0)::bigint AS total_recommendations,\n    COALESCE(rc.total_dose_ml, 0)::double precision AS total_dose_ml\nFROM dim_zone dz\nJOIN dim_crop dc ON dz.crop_key = dc.crop_key\nLEFT JOIN fact_zone_hourly fzh ON fzh.zone_key = dz.zone_key\nLEFT JOIN (\n    SELECT zone_key, COUNT(*) AS alert_count\n    FROM fact_alert\n    GROUP BY zone_key\n) al ON al.zone_key = dz.zone_key\nLEFT JOIN (\n    SELECT zone_key, COUNT(*) AS rec_count, SUM(recommended_dose_ml) AS total_dose_ml\n    FROM fact_recommendation\n    GROUP BY zone_key\n) rc ON rc.zone_key = dz.zone_key\nGROUP BY dz.zone_id, dz.zone_name, dc.crop_name, al.alert_count, rc.rec_count, rc.total_dose_ml\nORDER BY total_out_of_range_minutes DESC, total_alerts DESC, dz.zone_id ASC;"
+          "rawSql": "SELECT\n    dz.zone_id,\n    dz.zone_name,\n    dc.crop_name,\n    COALESCE(SUM(fzh.out_of_range_minutes_ph), 0)::bigint AS total_out_of_range_minutes_ph,\n    COALESCE(SUM(fzh.out_of_range_minutes_ec), 0)::bigint AS total_out_of_range_minutes_ec,\n    COALESCE(SUM(fzh.out_of_range_minutes_ph + fzh.out_of_range_minutes_ec), 0)::bigint AS total_out_of_range_minutes,\n    COALESCE(al.alert_count, 0)::bigint AS total_alerts,\n    COALESCE(rc.rec_count, 0)::bigint AS total_recommendations,\n    COALESCE(rc.total_dose_ml, 0)::double precision AS total_dose_ml\nFROM dim_zone dz\nJOIN dim_crop dc ON dz.crop_key = dc.crop_key\nLEFT JOIN (\n    SELECT\n        fzh.zone_key,\n        fzh.out_of_range_minutes_ph,\n        fzh.out_of_range_minutes_ec\n    FROM fact_zone_hourly fzh\n    JOIN dim_time dt ON fzh.time_key = dt.time_key\n    WHERE $__timeFilter(dt.full_timestamp_utc)\n) fzh ON fzh.zone_key = dz.zone_key\nLEFT JOIN (\n    SELECT fa.zone_key, COUNT(*) AS alert_count\n    FROM fact_alert fa\n    JOIN dim_time dt ON fa.time_key = dt.time_key\n    WHERE $__timeFilter(dt.full_timestamp_utc)\n    GROUP BY fa.zone_key\n) al ON al.zone_key = dz.zone_key\nLEFT JOIN (\n    SELECT fr.zone_key, COUNT(*) AS rec_count, SUM(fr.recommended_dose_ml) AS total_dose_ml\n    FROM fact_recommendation fr\n    JOIN dim_time dt ON fr.time_key = dt.time_key\n    WHERE $__timeFilter(dt.full_timestamp_utc)\n    GROUP BY fr.zone_key\n) rc ON rc.zone_key = dz.zone_key\nWHERE dz.zone_id IN (${zone:sqlstring})\nGROUP BY dz.zone_id, dz.zone_name, dc.crop_name, al.alert_count, rc.rec_count, rc.total_dose_ml\nORDER BY total_out_of_range_minutes DESC, total_alerts DESC, dz.zone_id ASC;"
         }
       ]
     },

@@ -232,6 +232,15 @@ class PostgresServingSink:
 
         return self._with_cursor(_op)
 
+    def fetch_all(self, sql: str, params: Tuple[Any, ...] = ()) -> List[Tuple[Any, ...]]:
+        """Execute a parameterized SELECT query and return all rows."""
+
+        def _op(cur: Any) -> List[Tuple[Any, ...]]:
+            cur.execute(sql, params)
+            return list(cur.fetchall())
+
+        return self._with_cursor(_op)
+
     def execute(self, sql: str, params: Tuple[Any, ...]) -> None:
         """Execute a single parameterized write statement and commit immediately."""
         self._with_cursor(lambda cur: cur.execute(sql, params))
@@ -296,11 +305,23 @@ class PostgresServingSink:
                 observed_value, threshold_min, threshold_max, severity, triggered_at
             ) VALUES %s
             ON CONFLICT (alert_id) DO UPDATE SET
-                observed_value = EXCLUDED.observed_value,
+                observed_value = CASE
+                    WHEN rt_alerts.severity = 'high' AND EXCLUDED.severity <> 'high'
+                    THEN rt_alerts.observed_value
+                    ELSE EXCLUDED.observed_value
+                END,
                 threshold_min = EXCLUDED.threshold_min,
                 threshold_max = EXCLUDED.threshold_max,
-                severity = EXCLUDED.severity,
-                triggered_at = EXCLUDED.triggered_at
+                severity = CASE
+                    WHEN rt_alerts.severity = 'high' OR EXCLUDED.severity = 'high'
+                    THEN 'high'
+                    ELSE EXCLUDED.severity
+                END,
+                triggered_at = CASE
+                    WHEN rt_alerts.severity = 'high' AND EXCLUDED.severity <> 'high'
+                    THEN rt_alerts.triggered_at
+                    ELSE EXCLUDED.triggered_at
+                END
         """
         values = [
             (
@@ -325,8 +346,8 @@ class PostgresServingSink:
                 zone_id, bucket_minute, ph_out_of_range, ec_out_of_range, updated_at
             ) VALUES %s
             ON CONFLICT (zone_id, bucket_minute) DO UPDATE SET
-                ph_out_of_range = EXCLUDED.ph_out_of_range,
-                ec_out_of_range = EXCLUDED.ec_out_of_range,
+                ph_out_of_range = rt_out_of_range_minutes.ph_out_of_range OR EXCLUDED.ph_out_of_range,
+                ec_out_of_range = rt_out_of_range_minutes.ec_out_of_range OR EXCLUDED.ec_out_of_range,
                 updated_at = NOW()
         """
         values = [
@@ -377,9 +398,31 @@ class PostgresCooldownStore:
 
     def __init__(self, sink: PostgresServingSink) -> None:
         self._sink = sink
+        self._batch_cache: Optional[Dict[Tuple[str, str], datetime]] = None
+
+    def prefetch_all(self) -> Dict[Tuple[str, str], datetime]:
+        """Load all Cooldown rows into a per-microbatch cache in a single query."""
+        rows = self._sink.fetch_all(
+            """
+            SELECT zone_id, recommendation_type, cooldown_until
+            FROM rt_recommendation_cooldown
+            """
+        )
+        cache: Dict[Tuple[str, str], datetime] = {}
+        for zone_id, rec_type, cooldown_until in rows:
+            if cooldown_until is not None:
+                cache[(str(zone_id), str(rec_type))] = normalize_utc(cooldown_until)
+        self._batch_cache = cache
+        return cache
+
+    def clear_cache(self) -> None:
+        """Clear the per-microbatch Cooldown prefetch cache."""
+        self._batch_cache = None
 
     def get_cooldown_until(self, zone_id: str, recommendation_type: str) -> Optional[datetime]:
-        """Fetch active Cooldown expiry timestamp from PostgreSQL, or None."""
+        """Fetch active Cooldown expiry timestamp from cache or PostgreSQL, or None."""
+        if self._batch_cache is not None:
+            return self._batch_cache.get((zone_id, recommendation_type))
         row = self._sink.fetch_one(
             """
             SELECT cooldown_until
@@ -399,6 +442,7 @@ class PostgresCooldownStore:
         cooldown_until: datetime,
     ) -> None:
         """Upsert Cooldown expiry timestamp in PostgreSQL so restarts preserve state."""
+        normalized_until = normalize_utc(cooldown_until)
         self._sink.execute(
             """
             INSERT INTO rt_recommendation_cooldown (
@@ -408,5 +452,7 @@ class PostgresCooldownStore:
                 cooldown_until = EXCLUDED.cooldown_until,
                 updated_at = NOW()
             """,
-            (zone_id, recommendation_type, normalize_utc(cooldown_until)),
+            (zone_id, recommendation_type, normalized_until),
         )
+        if self._batch_cache is not None:
+            self._batch_cache[(zone_id, recommendation_type)] = normalized_until

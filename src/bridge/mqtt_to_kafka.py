@@ -14,20 +14,21 @@ from src.bridge.transform import extract_kafka_key, partition_for_zone
 
 
 def ensure_kafka_topics(bootstrap_servers: str, topic_specs: list[tuple[str, int]]) -> None:
-    """Create required Kafka topics idempotently with startup retry."""
+    """Create required Kafka topics idempotently one-by-one with startup retry."""
 
     def _create() -> None:
         admin = KafkaAdminClient(bootstrap_servers=bootstrap_servers)
+        created: list[str] = []
         try:
-            new_topics = [
-                NewTopic(name=name, num_partitions=partitions, replication_factor=1)
-                for name, partitions in topic_specs
-            ]
-            try:
-                admin.create_topics(new_topics=new_topics, validate_only=False)
-                print(f"Created Kafka topics: {[name for name, _ in topic_specs]}", flush=True)
-            except TopicAlreadyExistsError:
-                pass
+            for name, partitions in topic_specs:
+                topic = NewTopic(name=name, num_partitions=partitions, replication_factor=1)
+                try:
+                    admin.create_topics(new_topics=[topic], validate_only=False)
+                    created.append(name)
+                except TopicAlreadyExistsError:
+                    pass
+            if created:
+                print(f"Created Kafka topics: {created}", flush=True)
         finally:
             admin.close()
 
@@ -43,14 +44,17 @@ def run_bridge() -> None:
 
     bootstrap = os.getenv("KAFKA_BOOTSTRAP_SERVERS", "kafka:29092")
     topic_raw = os.getenv("KAFKA_TOPIC_RAW", "greenhouse.telemetry.raw")
+    topic_alerts = os.getenv("KAFKA_TOPIC_ALERTS", "greenhouse.alerts")
     topic_recs = os.getenv("KAFKA_TOPIC_RECOMMENDATIONS", "greenhouse.recommendations")
 
-    ensure_kafka_topics(bootstrap, [(topic_raw, 3), (topic_recs, 3)])
+    ensure_kafka_topics(bootstrap, [(topic_raw, 3), (topic_alerts, 3), (topic_recs, 3)])
     producer = retry_with_backoff(
         f"Kafka producer {bootstrap}",
         lambda: KafkaProducer(
             bootstrap_servers=bootstrap,
             key_serializer=lambda k: k.encode("utf-8"),
+            acks="all",
+            retries=3,
         ),
     )
 
@@ -60,14 +64,18 @@ def run_bridge() -> None:
         print(f"Bridge connected to MQTT {mqtt_host}:{mqtt_port} rc={reason_code}", flush=True)
         mqtt_client.subscribe(mqtt_sub_topic)
 
+    def _on_send_error(exc: BaseException) -> None:
+        print(f"Kafka send failed on topic={topic_raw}: {exc}", flush=True)
+
     def on_message(_mqtt_client: mqtt.Client, _userdata: object, msg: mqtt.MQTTMessage) -> None:
         key, raw_bytes = extract_kafka_key(msg.payload)
-        producer.send(
+        future = producer.send(
             topic_raw,
             key=key,
             value=raw_bytes,
             partition=partition_for_zone(key, num_partitions=3),
         )
+        future.add_errback(_on_send_error)
 
     client.on_connect = on_connect
     client.on_message = on_message

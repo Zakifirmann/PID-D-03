@@ -14,10 +14,10 @@ import time
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 from urllib.request import Request, urlopen
 
-from dotenv import dotenv_values
 import psycopg2
 from pymongo import MongoClient
 
+from src.etl.env import load_env_map
 from src.etl.models import DIRTY_TYPES
 from src.etl.warehouse import (
     SQL_RECOMMENDATIONS_PER_ZONE_PER_DAY,
@@ -27,6 +27,19 @@ from src.spark.dosing_rules import normalize_utc
 
 VALID_RECOMMENDATION_TYPES = frozenset({"ph_up", "ph_down", "add_nutrient", "add_water"})
 VALID_TRIGGER_METRICS = frozenset({"ph", "ec_ms_cm"})
+DEFAULT_GRAFANA_ZONE_SQLSTRING = "'BED-01','BED-02','BED-03','BED-04'"
+
+
+def expand_grafana_sql(raw_sql: str, for_grafana_api: bool = False) -> str:
+    """Expand Grafana template variables and optionally $__timeFilter macros for SQL checks."""
+    sql = raw_sql.replace("${zone:sqlstring}", DEFAULT_GRAFANA_ZONE_SQLSTRING)
+    if not for_grafana_api:
+        sql = re.sub(
+            r"\$__timeFilter\(([^)]+)\)",
+            r"\1 >= NOW() - INTERVAL '7 days'",
+            sql,
+        )
+    return sql
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 DASHBOARD_JSON_DIR = (
@@ -246,13 +259,7 @@ def verify_dq_audit_reconciliation(
 
 
 def _load_env() -> Dict[str, str]:
-    merged: Dict[str, str] = {}
-    for path in (PROJECT_ROOT / ".env.example", PROJECT_ROOT / ".env"):
-        if path.exists():
-            for key, val in dotenv_values(path).items():
-                if val is not None:
-                    merged[key] = str(val)
-    return merged
+    return load_env_map(PROJECT_ROOT)
 
 
 def _run_cmd(args: Sequence[str], timeout: int = 20) -> str:
@@ -657,7 +664,7 @@ def _check_grafana(env: Dict[str, str]) -> Tuple[bool, str]:
                 {
                     "refId": t.get("refId", "A"),
                     "datasource": {"type": "postgres", "uid": "greenhouse-dw-postgres"},
-                    "rawSql": t["rawSql"],
+                    "rawSql": expand_grafana_sql(t["rawSql"], for_grafana_api=True),
                     "format": t.get("format", "table"),
                     "rawQuery": True,
                 }

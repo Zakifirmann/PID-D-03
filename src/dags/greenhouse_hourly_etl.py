@@ -30,7 +30,10 @@ def _load_star_schema_facts_callable(**context: Any) -> Dict[str, int]:
     staging_meta = ti.xcom_pull(task_ids="run_pandas_etl_and_dq_audit")
     if not isinstance(staging_meta, dict) or "staging_path" not in staging_meta:
         raise ValueError(f"Missing staging_path from run_pandas_etl_and_dq_audit: {staging_meta!r}")
-    return task_load_star_schema_facts(staging_path=str(staging_meta["staging_path"]))
+    return task_load_star_schema_facts(
+        staging_path=str(staging_meta["staging_path"]),
+        pending_watermarks=staging_meta.get("pending_watermarks"),
+    )
 
 
 with DAG(

@@ -9,9 +9,14 @@ import signal
 import time
 import paho.mqtt.client as mqtt
 
+from src.simulator.backfill import load_catalog_from_mysql
 from src.simulator.catalog import (
+    DEFAULT_DEVICES,
+    DEFAULT_ZONES,
+    DeviceSpec,
     ManifestSink,
     StdoutManifestSink,
+    ZoneSpec,
     build_manifest_entries,
 )
 from src.simulator.generator import (
@@ -65,6 +70,16 @@ def _resolve_manifest_sink(explicit_sink: ManifestSink | None) -> ManifestSink:
     return StdoutManifestSink()
 
 
+def _resolve_simulator_catalog() -> tuple[tuple[ZoneSpec, ...], tuple[DeviceSpec, ...]]:
+    if not os.getenv("MYSQL_HOST"):
+        return DEFAULT_ZONES, DEFAULT_DEVICES
+    try:
+        return load_catalog_from_mysql()
+    except Exception as exc:
+        print(f"Failed to load MySQL catalog ({exc}); falling back to default catalog", flush=True)
+        return DEFAULT_ZONES, DEFAULT_DEVICES
+
+
 def run_live_loop(manifest_sink: ManifestSink | None = None) -> None:
     """Publish live Telemetry Readings at SIM_RATE_HZ and flush manifest summaries."""
     mqtt_host = os.getenv("MQTT_HOST", "mosquitto")
@@ -75,7 +90,8 @@ def run_live_loop(manifest_sink: ManifestSink | None = None) -> None:
     flush_interval_s = float(os.getenv("MANIFEST_FLUSH_SECONDS", "10.0"))
 
     sink = _resolve_manifest_sink(manifest_sink)
-    sim = GreenhouseSimulator(dirty_rate=dirty_rate, source="live")
+    zones, devices = _resolve_simulator_catalog()
+    sim = GreenhouseSimulator(zones=zones, devices=devices, dirty_rate=dirty_rate, source="live")
     client = _connect_mqtt_with_retry(mqtt_host, mqtt_port)
 
     running = True

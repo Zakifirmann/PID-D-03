@@ -1,2 +1,2 @@
-pymongo>=4.6,<5
-PyMySQL>=1.1,<2
+pymongo==4.10.1
+PyMySQL==1.1.1

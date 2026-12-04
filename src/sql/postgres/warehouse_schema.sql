@@ -204,3 +204,14 @@ CREATE INDEX IF NOT EXISTS idx_rt_alerts_triggered ON rt_alerts (triggered_at DE
 CREATE INDEX IF NOT EXISTS idx_rt_oor_bucket ON rt_out_of_range_minutes (bucket_minute DESC);
 CREATE INDEX IF NOT EXISTS idx_rt_rec_created ON rt_recommendations (created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_dq_audit_source ON dq_audit_summary (source, audited_at DESC);
+
+-- ================================
+-- 6. INCREMENTAL ETL WATERMARKS
+-- ================================
+
+CREATE TABLE IF NOT EXISTS etl_watermark (
+    source VARCHAR(16) PRIMARY KEY CHECK (source IN ('backfill', 'live')),
+    last_run_id VARCHAR(64),
+    last_ingested_at TIMESTAMPTZ,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);

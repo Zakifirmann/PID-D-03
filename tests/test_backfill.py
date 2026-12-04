@@ -3,6 +3,8 @@ from pathlib import Path
 import sys
 from typing import Any
 
+import pytest
+
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT_ROOT))
 
@@ -52,13 +54,10 @@ def _parse_raw_ts(raw_ts: Any) -> tuple[datetime, str]:
     raise AssertionError(f"Unexpected timestamp format: {raw_ts!r}")
 
 
-def _load_env() -> dict:
-    from dotenv import dotenv_values
+def _load_env() -> dict[str, str]:
+    from src.etl.env import load_env_map
 
-    return {
-        **dotenv_values(PROJECT_ROOT / ".env.example"),
-        **dotenv_values(PROJECT_ROOT / ".env"),
-    }
+    return load_env_map(PROJECT_ROOT)
 
 
 def test_backfill_generates_7_days_20_devices_diurnal_oor_contrast_and_exact_manifest() -> None:
@@ -340,6 +339,7 @@ def test_load_catalog_from_mysql_retries_transient_errors_and_fails_fast_on_empt
     assert empty_calls["n"] == 1
 
 
+@pytest.mark.integration
 def test_mysql_catalog_loader_and_compose_init_backfill_contract(monkeypatch) -> None:
     import yaml
     from src.simulator.backfill import load_catalog_from_mysql
@@ -371,6 +371,7 @@ def test_mysql_catalog_loader_and_compose_init_backfill_contract(monkeypatch) ->
     assert "pymysql" in reqs
 
 
+@pytest.mark.integration
 def test_live_mongodb_contains_7day_backfill_and_manifest() -> None:
     from pymongo import MongoClient
 

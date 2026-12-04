@@ -47,6 +47,15 @@ def _connect_mongo() -> tuple[MongoClient, Any]:
     return retry_with_backoff(f"MongoDB {host}:{port}", _connect)
 
 
+def _flush_pending(readings_coll: Any, consumer: Any, pending: list[dict[str, Any]]) -> None:
+    """Insert pending raw readings into MongoDB and commit Kafka offsets."""
+    if not pending:
+        return
+    readings_coll.insert_many(pending)
+    consumer.commit()
+    pending.clear()
+
+
 def run_consumer() -> None:
     """Consume raw Telemetry Readings from Kafka and insert them unmodified into MongoDB."""
     bootstrap = os.getenv("KAFKA_BOOTSTRAP_SERVERS", "kafka:29092")
@@ -92,16 +101,22 @@ def run_consumer() -> None:
                     pending.append(build_raw_mongo_document(msg.value, ingested_at=now_utc, source="live"))
 
             if pending and (len(pending) >= batch_size or (time.monotonic() - last_flush) >= 1.0):
-                readings_coll.insert_many(pending)
-                consumer.commit()
-                pending.clear()
+                _flush_pending(readings_coll, consumer, pending)
                 last_flush = time.monotonic()
     finally:
         if pending:
-            readings_coll.insert_many(pending)
-            consumer.commit()
-        consumer.close()
-        mongo_client.close()
+            try:
+                _flush_pending(readings_coll, consumer, pending)
+            except Exception as exc:
+                print(f"Final flush failed during shutdown: {exc}", flush=True)
+        try:
+            consumer.close()
+        except Exception:
+            pass
+        try:
+            mongo_client.close()
+        except Exception:
+            pass
 
 
 if __name__ == "__main__":

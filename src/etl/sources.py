@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import os
 import time
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, Type, TypeVar
@@ -158,6 +158,8 @@ def load_master_catalog_from_mysql(
 
 def extract_mongo_raw_by_source(
     sources: Sequence[str] = ("backfill", "live"),
+    watermarks: Optional[Dict[str, Tuple[Optional[str], Optional[datetime]]]] = None,
+    overlap_minutes: int = 15,
 ) -> Tuple[Dict[str, List[Dict[str, Any]]], Dict[str, List[Dict[str, Any]]]]:
     """Extract Telemetry Readings and Ground-Truth Manifest documents grouped by source."""
     readings_coll_name = os.getenv("MONGO_COLLECTION_READINGS", "sensor_readings")
@@ -170,6 +172,7 @@ def extract_mongo_raw_by_source(
         "timestamp": 1,
         "data": 1,
         "source": 1,
+        "ingested_at": 1,
     }
     manifest_projection = {
         "_id": 0,
@@ -186,12 +189,34 @@ def extract_mongo_raw_by_source(
         manifest_coll = db[manifest_coll_name]
         raw_by_source: Dict[str, List[Dict[str, Any]]] = {}
         manifest_by_source: Dict[str, List[Dict[str, Any]]] = {}
+        wm_map = watermarks or {}
         for src in sources:
+            wm = wm_map.get(src)
+            if src == "backfill" and wm is not None and wm[0]:
+                run_ids = [
+                    str(r)
+                    for r in manifest_coll.distinct("run_id", {"source": "backfill"})
+                    if r
+                ]
+                if run_ids and set(run_ids) == {wm[0]}:
+                    raw_by_source[src] = []
+                    manifest_by_source[src] = []
+                    continue
+
+            reading_query: Dict[str, Any] = {"source": src}
+            manifest_query: Dict[str, Any] = {"source": src}
+            if src == "live" and wm is not None and wm[1] is not None:
+                since_utc = (
+                    normalize_utc(wm[1]) - timedelta(minutes=overlap_minutes)
+                ).replace(minute=0, second=0, microsecond=0)
+                reading_query["ingested_at"] = {"$gte": since_utc}
+                manifest_query["window_start"] = {"$gte": since_utc}
+
             raw_by_source[src] = list(
-                readings_coll.find({"source": src}, reading_projection).batch_size(10000)
+                readings_coll.find(reading_query, reading_projection).batch_size(10000)
             )
             manifest_by_source[src] = list(
-                manifest_coll.find({"source": src}, manifest_projection).batch_size(2000)
+                manifest_coll.find(manifest_query, manifest_projection).batch_size(2000)
             )
         return raw_by_source, manifest_by_source
     finally:

@@ -2,6 +2,8 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import sys
 
+import pytest
+
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT_ROOT))
 
@@ -300,15 +302,13 @@ def test_compose_gitattributes_and_spark_requirements_match_ticket_05_contract()
     assert "kafka-python-ng" in reqs_text
 
 
-def _load_env() -> dict:
-    from dotenv import dotenv_values
+def _load_env() -> dict[str, str]:
+    from src.etl.env import load_env_map
 
-    return {
-        **dotenv_values(PROJECT_ROOT / ".env.example"),
-        **dotenv_values(PROJECT_ROOT / ".env"),
-    }
+    return load_env_map(PROJECT_ROOT)
 
 
+@pytest.mark.integration
 def test_postgres_cooldown_store_pump_lookup_and_recommendations_upsert(monkeypatch) -> None:
     import psycopg2
 
@@ -495,6 +495,7 @@ def test_deferred_cooldown_commit_naive_utc_and_kafka_publish_verification() -> 
         publish_recommendations(failing_producer, "greenhouse.recommendations", retry_after_failure)
 
 
+@pytest.mark.integration
 def test_live_postgres_contains_traceable_dosing_recommendations_and_cooldowns() -> None:
     import psycopg2
 
@@ -539,3 +540,82 @@ def test_live_postgres_contains_traceable_dosing_recommendations_and_cooldowns()
         assert row[8] >= 1
         assert float(row[11]) > 0.0
         assert row[12] > row[10]
+
+
+def test_dosing_min_samples_suppresses_sparse_windows() -> None:
+    from src.spark.dosing_rules import InMemoryCooldownStore, evaluate_dosing_recommendations
+
+    now = datetime(2026, 11, 24, 10, 0, 0, tzinfo=timezone.utc)
+    thresholds = _make_thresholds()
+    sparse_readings = [
+        _nutrient_reading("BED-01", now - timedelta(minutes=2), ph=7.2, ec=1.5),
+        _nutrient_reading("BED-01", now - timedelta(minutes=1), ph=7.2, ec=1.5),
+    ]
+
+    store = InMemoryCooldownStore()
+    assert (
+        evaluate_dosing_recommendations(
+            sparse_readings,
+            thresholds,
+            store,
+            now_utc=now,
+            min_samples=3,
+        )
+        == []
+    )
+
+    full_readings = sparse_readings + [
+        _nutrient_reading("BED-01", now, ph=7.2, ec=1.5),
+    ]
+    recs = evaluate_dosing_recommendations(
+        full_readings,
+        thresholds,
+        store,
+        now_utc=now,
+        min_samples=3,
+    )
+    assert len(recs) == 1
+    assert recs[0].recommendation_type == "ph_down"
+    assert recs[0].sample_count == 3
+
+
+def test_postgres_cooldown_store_prefetch_serves_from_cache_and_clears() -> None:
+    from src.spark.db import PostgresCooldownStore
+
+    t0 = datetime(2026, 11, 24, 10, 15, 0, tzinfo=timezone.utc)
+    t1 = datetime(2026, 11, 24, 10, 30, 0, tzinfo=timezone.utc)
+
+    class _FakeSink:
+        def __init__(self) -> None:
+            self.fetch_all_calls = 0
+            self.fetch_one_calls = 0
+            self.execute_calls = 0
+
+        def fetch_all(self, _sql: str, _params=()):
+            self.fetch_all_calls += 1
+            return [("BED-01", "ph_down", t0)]
+
+        def fetch_one(self, _sql: str, _params):
+            self.fetch_one_calls += 1
+            return (t0,)
+
+        def execute(self, _sql: str, _params) -> None:
+            self.execute_calls += 1
+
+    fake_sink = _FakeSink()
+    store = PostgresCooldownStore(fake_sink)  # type: ignore[arg-type]
+
+    store.prefetch_all()
+    assert fake_sink.fetch_all_calls == 1
+    assert store.get_cooldown_until("BED-01", "ph_down") == t0
+    assert store.get_cooldown_until("BED-02", "ph_up") is None
+    assert fake_sink.fetch_one_calls == 0
+
+    store.set_cooldown_until("BED-02", "ph_up", t1)
+    assert fake_sink.execute_calls == 1
+    assert store.get_cooldown_until("BED-02", "ph_up") == t1
+    assert fake_sink.fetch_one_calls == 0
+
+    store.clear_cache()
+    assert store.get_cooldown_until("BED-01", "ph_down") == t0
+    assert fake_sink.fetch_one_calls == 1
