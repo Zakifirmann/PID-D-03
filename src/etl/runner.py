@@ -2,20 +2,15 @@
 
 from __future__ import annotations
 
-import os
 from pathlib import Path
 import time
 
-from dotenv import load_dotenv
-
+from src.etl.env import apply_local_env_defaults
 from src.etl.pipeline import run_etl_from_env
 
 
 def _load_local_env_defaults(project_root: Path | None = None) -> None:
-    root = project_root if project_root is not None else Path(__file__).resolve().parents[2]
-    for candidate in (root / ".env", root / ".env.example"):
-        if candidate.exists():
-            load_dotenv(candidate, override=False)
+    apply_local_env_defaults(project_root=project_root)
 
 
 def main() -> None:

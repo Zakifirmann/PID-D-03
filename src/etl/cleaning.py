@@ -239,6 +239,7 @@ def reconcile_dq_audit(
     detected_counts: Dict[str, int],
     source: str,
     audited_at: Optional[datetime] = None,
+    run_id_override: Optional[str] = None,
 ) -> List[DqAuditRow]:
     """Reconcile Ground-Truth Manifest counts against detected counts for a single source."""
     source_rows = [doc for doc in manifest_docs if doc.get("source") == source]
@@ -248,7 +249,11 @@ def reconcile_dq_audit(
         if dtype in injected_by_type:
             injected_by_type[dtype] += int(doc.get("injected_count") or 0)
 
-    resolved_run_id = _resolve_audit_run_id(source_rows, source)
+    resolved_run_id = (
+        run_id_override[:64]
+        if run_id_override is not None
+        else _resolve_audit_run_id(source_rows, source)
+    )
     audit_ts = (audited_at or datetime.now(timezone.utc)).astimezone(timezone.utc)
 
     results: List[DqAuditRow] = []

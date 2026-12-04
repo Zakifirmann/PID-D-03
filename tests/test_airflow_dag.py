@@ -3,17 +3,16 @@ from pathlib import Path
 import sys
 import uuid
 
+import pytest
+
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT_ROOT))
 
 
-def _load_env() -> dict:
-    from dotenv import dotenv_values
+def _load_env() -> dict[str, str]:
+    from src.etl.env import load_env_map
 
-    return {
-        **dotenv_values(PROJECT_ROOT / ".env.example"),
-        **dotenv_values(PROJECT_ROOT / ".env"),
-    }
+    return load_env_map(PROJECT_ROOT)
 
 
 def _sample_catalog():
@@ -39,6 +38,7 @@ def _sample_catalog():
     return MasterCatalog(crops=crops, zones=zones, devices=devices)
 
 
+@pytest.mark.integration
 def test_linear_airflow_task_callables_stage_load_and_stay_idempotent(tmp_path) -> None:
     import psycopg2
 

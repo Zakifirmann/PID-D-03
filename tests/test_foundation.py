@@ -2,6 +2,7 @@ from pathlib import Path
 import re
 import psycopg2
 import pymysql
+import pytest
 import yaml
 from dotenv import dotenv_values
 
@@ -12,11 +13,10 @@ ENV_PATH = PROJECT_ROOT / ".env"
 COMPOSE_PATH = PROJECT_ROOT / "docker-compose.yml"
 
 
-def _load_runtime_env() -> dict[str, str | None]:
-    env = dotenv_values(ENV_EXAMPLE_PATH)
-    if ENV_PATH.exists():
-        env.update(dotenv_values(ENV_PATH))
-    return env
+def _load_runtime_env() -> dict[str, str]:
+    from src.etl.env import load_env_map
+
+    return load_env_map(PROJECT_ROOT)
 
 
 def _parse_mem_limit_mb(raw_limit: str) -> float:
@@ -88,6 +88,7 @@ def test_docker_compose_foundation_respects_adr_guardrails() -> None:
     assert "mysql_data" in volumes and "postgres_data" in volumes
 
 
+@pytest.mark.integration
 def test_mysql_master_data_seeded_with_crops_zones_and_devices() -> None:
     env = _load_runtime_env()
     conn = pymysql.connect(
@@ -158,6 +159,7 @@ def test_mysql_master_data_seeded_with_crops_zones_and_devices() -> None:
         conn.close()
 
 
+@pytest.mark.integration
 def test_postgres_dual_databases_and_warehouse_schema_ready() -> None:
     env = _load_runtime_env()
     pg_port = int(env["POSTGRES_PORT"] or 5432)
@@ -202,6 +204,7 @@ def test_postgres_dual_databases_and_warehouse_schema_ready() -> None:
                 "rt_recommendations",
                 "rt_recommendation_cooldown",
                 "dq_audit_summary",
+                "etl_watermark",
             }
             assert expected_tables.issubset(tables), f"Missing tables: {expected_tables - tables}"
 

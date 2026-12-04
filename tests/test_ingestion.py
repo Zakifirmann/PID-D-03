@@ -3,6 +3,8 @@ import json
 from pathlib import Path
 import sys
 
+import pytest
+
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT_ROOT))
 
@@ -139,14 +141,12 @@ def test_zone_partition_mapping_distributes_all_four_beds_across_partitions() ->
     assert len(set(partitions.values())) == 3
 
 
+@pytest.mark.integration
 def test_live_mongodb_receives_all_20_devices_indexes_and_manifest() -> None:
-    from dotenv import dotenv_values
     from pymongo import MongoClient
+    from src.etl.env import load_env_map
 
-    env = dotenv_values(PROJECT_ROOT / ".env.example")
-    env_path = PROJECT_ROOT / ".env"
-    if env_path.exists():
-        env.update(dotenv_values(env_path))
+    env = load_env_map(PROJECT_ROOT)
 
     client = MongoClient(
         host="127.0.0.1",
@@ -169,3 +169,59 @@ def test_live_mongodb_receives_all_20_devices_indexes_and_manifest() -> None:
         assert manifest.count_documents({"source": "live"}) >= 1
     finally:
         client.close()
+
+
+def test_ensure_kafka_topics_creates_each_topic_independently(monkeypatch) -> None:
+    from kafka.errors import TopicAlreadyExistsError
+    from src.bridge.mqtt_to_kafka import ensure_kafka_topics
+
+    created_topics: list[str] = []
+
+    class _FakeAdmin:
+        def __init__(self, **_kwargs) -> None:
+            self.closed = False
+
+        def create_topics(self, new_topics, validate_only=False) -> None:
+            assert validate_only is False
+            assert len(new_topics) == 1
+            topic_name = new_topics[0].name
+            if topic_name == "greenhouse.telemetry.raw":
+                raise TopicAlreadyExistsError("already exists")
+            created_topics.append(topic_name)
+
+        def close(self) -> None:
+            self.closed = True
+
+    monkeypatch.setattr("src.bridge.mqtt_to_kafka.KafkaAdminClient", _FakeAdmin)
+    ensure_kafka_topics(
+        "kafka:29092",
+        [("greenhouse.telemetry.raw", 3), ("greenhouse.recommendations", 3)],
+    )
+    assert created_topics == ["greenhouse.recommendations"]
+
+
+def test_flush_pending_inserts_and_commits_then_clears() -> None:
+    from src.bridge.kafka_to_mongo import _flush_pending
+
+    class _FakeReadingsColl:
+        def __init__(self) -> None:
+            self.batches: list[list[dict]] = []
+
+        def insert_many(self, docs) -> None:
+            self.batches.append(list(docs))
+
+    class _FakeConsumer:
+        def __init__(self) -> None:
+            self.commits = 0
+
+        def commit(self) -> None:
+            self.commits += 1
+
+    coll = _FakeReadingsColl()
+    consumer = _FakeConsumer()
+    pending = [{"raw": 1}, {"raw": 2}]
+
+    _flush_pending(coll, consumer, pending)
+    assert coll.batches == [[{"raw": 1}, {"raw": 2}]]
+    assert consumer.commits == 1
+    assert pending == []

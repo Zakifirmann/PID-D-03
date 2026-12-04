@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Iterable, List, Optional, Protocol, Sequence, Tuple
 
-from src.spark.processor import CleanedReading, CropThresholds
+from src.spark.processor import CleanedReading, CropThresholds, normalize_utc
 
 
 @dataclass(frozen=True)
@@ -45,13 +45,6 @@ _DOSING_RULES: Tuple[_DosingRuleSpec, ...] = (
         max_dose_ml=1000.0,
     ),
 )
-
-
-def normalize_utc(ts: datetime) -> datetime:
-    """Interpret naive datetimes as UTC and convert aware datetimes to UTC."""
-    if ts.tzinfo is None:
-        return ts.replace(tzinfo=timezone.utc)
-    return ts.astimezone(timezone.utc)
 
 
 @dataclass(frozen=True)
@@ -152,13 +145,14 @@ def _evaluate_zone_rule(
     cooldown_minutes: int,
     cooldown_store: CooldownStore,
     commit_cooldown: bool = True,
+    min_samples: int = 1,
 ) -> Optional[DosingRecommendation]:
     values = [
         float(reading.metrics[rule.metric_name])
         for reading in zone_readings
         if rule.metric_name in reading.metrics
     ]
-    if not values:
+    if len(values) < max(1, min_samples):
         return None
 
     avg_value = round(sum(values) / len(values), 3)
@@ -222,6 +216,7 @@ def evaluate_dosing_recommendations(
     cooldown_minutes: int = 15,
     pump_devices_by_zone: Optional[Dict[str, str]] = None,
     commit_cooldown: bool = True,
+    min_samples: int = 1,
 ) -> List[DosingRecommendation]:
     """Evaluate 10-minute rolling nutrient readings against Crop thresholds with Cooldown."""
     reading_list = [r for r in readings if r.device_type == "nutrient"]
@@ -258,6 +253,7 @@ def evaluate_dosing_recommendations(
                 cooldown_minutes=cooldown_minutes,
                 cooldown_store=cooldown_store,
                 commit_cooldown=commit_cooldown,
+                min_samples=min_samples,
             )
             if rec is not None:
                 recommendations.append(rec)

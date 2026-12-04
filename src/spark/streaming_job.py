@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
 import json
 import os
 from typing import Any, List
@@ -17,13 +18,18 @@ from src.spark.dosing_rules import (
     commit_recommendation_cooldowns,
     evaluate_dosing_recommendations,
 )
-from src.spark.kafka_sink import build_kafka_producer, publish_recommendations
+from src.spark.kafka_sink import (
+    build_kafka_producer,
+    publish_alerts,
+    publish_recommendations,
+)
 from src.spark.processor import (
     CleanedReading,
     RollingWindowStore,
     compute_out_of_range_minutes,
     compute_window_aggregates,
     evaluate_alerts,
+    filter_future_skew_readings,
     sanitize_reading_inflight,
 )
 
@@ -60,11 +66,13 @@ def main() -> None:
     """Run Kafka -> Spark Structured Streaming -> PostgreSQL + Kafka recommendation pipeline."""
     kafka_bootstrap = os.getenv("KAFKA_BOOTSTRAP_SERVERS", "kafka:29092")
     kafka_topic = os.getenv("KAFKA_TOPIC_RAW", "greenhouse.telemetry.raw")
+    kafka_alerts_topic = os.getenv("KAFKA_TOPIC_ALERTS", "greenhouse.alerts")
     kafka_recommendations_topic = os.getenv(
         "KAFKA_TOPIC_RECOMMENDATIONS",
         "greenhouse.recommendations",
     )
     cooldown_minutes = int(os.getenv("COOLDOWN_MINUTES", "15"))
+    dosing_min_samples = int(os.getenv("DOSING_MIN_SAMPLES", "3"))
     checkpoint_dir = os.getenv("SPARK_CHECKPOINT_DIR", "/app/checkpoints/telemetry")
     trigger_seconds = os.getenv("SPARK_TRIGGER_SECONDS", "10")
 
@@ -73,7 +81,7 @@ def main() -> None:
     serving_sink = PostgresServingSink()
     cooldown_store = PostgresCooldownStore(serving_sink)
     rec_producer = build_kafka_producer(kafka_bootstrap)
-    window_store = RollingWindowStore(retention_minutes=60)
+    window_store = RollingWindowStore(retention_minutes=35)
 
     # Warm MySQL threshold and pump Device lookups before starting the streaming loop.
     threshold_repo.get_thresholds()
@@ -94,7 +102,16 @@ def main() -> None:
         if not cleaned_batch:
             return
 
-        retained = window_store.add_and_prune(cleaned_batch)
+        now_utc = datetime.now(timezone.utc)
+        cleaned_batch = filter_future_skew_readings(
+            cleaned_batch,
+            now_utc=now_utc,
+            max_future_skew_minutes=window_store.max_future_skew_minutes,
+        )
+        if not cleaned_batch:
+            return
+
+        retained = window_store.add_and_prune(cleaned_batch, now_utc=now_utc)
         thresholds = threshold_repo.get_thresholds()
         pump_devices = threshold_repo.get_pump_devices()
 
@@ -131,28 +148,39 @@ def main() -> None:
         )
 
         batch_now_utc = max(r.event_time_utc for r in cleaned_batch)
-        recommendations = evaluate_dosing_recommendations(
-            retained,
-            thresholds,
-            cooldown_store,
-            now_utc=batch_now_utc,
-            window_minutes=10,
-            cooldown_minutes=cooldown_minutes,
-            pump_devices_by_zone=pump_devices,
-            commit_cooldown=False,
-        )
+        cooldown_store.prefetch_all()
+        try:
+            recommendations = evaluate_dosing_recommendations(
+                retained,
+                thresholds,
+                cooldown_store,
+                now_utc=batch_now_utc,
+                window_minutes=10,
+                cooldown_minutes=cooldown_minutes,
+                pump_devices_by_zone=pump_devices,
+                commit_cooldown=False,
+                min_samples=dosing_min_samples,
+            )
 
-        serving_sink.upsert_zone_aggregates(aggregates)
-        serving_sink.upsert_alerts(alerts)
-        serving_sink.upsert_out_of_range_minutes(oor_rows)
-        serving_sink.upsert_recommendations(recommendations)
-        publish_recommendations(
-            rec_producer,
-            kafka_recommendations_topic,
-            recommendations,
-        )
-        # Persist Cooldown only after PostgreSQL upsert and Kafka delivery succeed so retries stay idempotent.
-        commit_recommendation_cooldowns(recommendations, cooldown_store)
+            serving_sink.upsert_zone_aggregates(aggregates)
+            serving_sink.upsert_alerts(alerts)
+            publish_alerts(
+                rec_producer,
+                kafka_alerts_topic,
+                alerts,
+                severity_filter="high",
+            )
+            serving_sink.upsert_out_of_range_minutes(oor_rows)
+            serving_sink.upsert_recommendations(recommendations)
+            publish_recommendations(
+                rec_producer,
+                kafka_recommendations_topic,
+                recommendations,
+            )
+            # Persist Cooldown only after PostgreSQL upsert and Kafka delivery succeed so retries stay idempotent.
+            commit_recommendation_cooldowns(recommendations, cooldown_store)
+        finally:
+            cooldown_store.clear_cache()
 
         print(
             f"Spark batch epoch={epoch_id}: cleaned={len(cleaned_batch)} "

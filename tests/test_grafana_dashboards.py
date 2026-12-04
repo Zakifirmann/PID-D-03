@@ -5,6 +5,7 @@ import re
 import sys
 from urllib.request import Request, urlopen
 
+import pytest
 import yaml
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -71,13 +72,10 @@ def _iter_panel_targets(dashboard: dict) -> list[tuple[str, dict]]:
     return items
 
 
-def _load_env() -> dict[str, str | None]:
-    from dotenv import dotenv_values
+def _load_env() -> dict[str, str]:
+    from src.etl.env import load_env_map
 
-    return {
-        **dotenv_values(PROJECT_ROOT / ".env.example"),
-        **dotenv_values(PROJECT_ROOT / ".env"),
-    }
+    return load_env_map(PROJECT_ROOT)
 
 
 def _grafana_http_json(
@@ -182,8 +180,10 @@ def test_grafana_provisioning_dashboards_and_compose_contract() -> None:
             assert target["datasource"]["uid"] == "greenhouse-dw-postgres"
 
 
+@pytest.mark.integration
 def test_all_dashboard_sql_queries_execute_cleanly_in_postgres() -> None:
     import psycopg2
+    from src.testing.smoke_test import expand_grafana_sql
 
     env_vals = _load_env()
     conn = psycopg2.connect(
@@ -198,12 +198,13 @@ def test_all_dashboard_sql_queries_execute_cleanly_in_postgres() -> None:
         with conn.cursor() as cur:
             for dash in (rt, hist):
                 for title, target in _iter_panel_targets(dash):
-                    cur.execute(target["rawSql"])
+                    cur.execute(expand_grafana_sql(target["rawSql"], for_grafana_api=False))
                     assert cur.fetchall() is not None, f"Query failed for panel {title!r}"
     finally:
         conn.close()
 
 
+@pytest.mark.integration
 def test_live_grafana_api_serves_provisioned_dashboards_and_executes_all_panels() -> None:
     env_vals = _load_env()
     grafana_port = int(str(env_vals.get("GRAFANA_PORT", "3000")))
@@ -233,6 +234,8 @@ def test_live_grafana_api_serves_provisioned_dashboards_and_executes_all_panels(
         assert d_status == 200
         assert d_body["dashboard"]["uid"] == uid
 
+    from src.testing.smoke_test import expand_grafana_sql
+
     rt, hist = _load_dashboards()
     for dash in (rt, hist):
         for panel in dash["panels"]:
@@ -240,7 +243,7 @@ def test_live_grafana_api_serves_provisioned_dashboards_and_executes_all_panels(
                 {
                     "refId": t.get("refId", "A"),
                     "datasource": {"type": "postgres", "uid": "greenhouse-dw-postgres"},
-                    "rawSql": t["rawSql"],
+                    "rawSql": expand_grafana_sql(t["rawSql"], for_grafana_api=True),
                     "format": t.get("format", "table"),
                     "rawQuery": True,
                 }
@@ -258,3 +261,66 @@ def test_live_grafana_api_serves_provisioned_dashboards_and_executes_all_panels(
             for ref_id, res in q_body["results"].items():
                 assert "error" not in res, f"Panel {panel['title']!r} ({ref_id}) error: {res.get('error')}"
                 assert res.get("frames"), f"Panel {panel['title']!r} ({ref_id}) returned no frames"
+
+
+def test_realtime_panel1_and_panel8_sql_contracts() -> None:
+    rt, _ = _load_dashboards()
+    panels_by_id = {panel["id"]: panel for panel in rt["panels"]}
+
+    panel1 = panels_by_id[1]
+    mappings = panel1["fieldConfig"]["overrides"][0]["properties"][1]["value"]
+    mapped_keys = {k for entry in mappings for k in entry.get("options", {}).keys()}
+    assert {"OPTIMAL", "OUT_OF_RANGE", "PENDING_SYNC", "NO_DATA"}.issubset(mapped_keys)
+
+    panel1_sql = panel1["targets"][0]["rawSql"]
+    for col in ("avg_ph", "avg_ec", "avg_water_temp", "avg_air_temp", "avg_humidity"):
+        assert f"WHEN a.{col} IS NULL THEN 'NO_DATA'" in panel1_sql
+
+    panel8_sql = panels_by_id[8]["targets"][0]["rawSql"]
+    assert "ROW_NUMBER() OVER" in panel8_sql
+    assert "PARTITION BY r.zone_id, r.recommendation_type" in panel8_sql
+    assert "r.rec_rank = 1" in panel8_sql
+    assert "rt_recommendation_cooldown" in panel8_sql
+    assert "cooldown_status" in panel8_sql
+    assert "cooldown_remaining_seconds" in panel8_sql
+
+
+def test_dashboards_define_zone_templating_and_timefilter_and_expand_helper() -> None:
+    from src.testing.smoke_test import expand_grafana_sql
+
+    rt, hist = _load_dashboards()
+    for dash in (rt, hist):
+        vars_list = dash.get("templating", {}).get("list", [])
+        assert len(vars_list) == 1
+        zone_var = vars_list[0]
+        assert zone_var["name"] == "zone"
+        assert zone_var["includeAll"] is True
+        assert zone_var["multi"] is True
+        assert "dim_zone" in zone_var["query"]
+        assert "rt_zone_aggregates" in zone_var["query"]
+        assert "BED-01" in zone_var["query"]
+
+    rt_panels = {p["id"]: p for p in rt["panels"]}
+    for pid in range(1, 9):
+        for target in rt_panels[pid]["targets"]:
+            assert "${zone:sqlstring}" in target["rawSql"]
+    for pid in range(2, 7):
+        for target in rt_panels[pid]["targets"]:
+            assert "$__timeFilter(" in target["rawSql"]
+
+    hist_panels = {p["id"]: p for p in hist["panels"]}
+    for pid in range(1, 8):
+        for target in hist_panels[pid]["targets"]:
+            assert "${zone:sqlstring}" in target["rawSql"]
+    for pid in range(1, 8):
+        for target in hist_panels[pid]["targets"]:
+            assert "$__timeFilter(dt.full_timestamp_utc)" in target["rawSql"]
+
+    sample_sql = "SELECT * FROM t WHERE $__timeFilter(ts) AND zone_id IN (${zone:sqlstring});"
+    api_sql = expand_grafana_sql(sample_sql, for_grafana_api=True)
+    assert "$__timeFilter(ts)" in api_sql
+    assert "'BED-01','BED-02','BED-03','BED-04'" in api_sql
+
+    pg_sql = expand_grafana_sql(sample_sql, for_grafana_api=False)
+    assert "ts >= NOW() - INTERVAL '7 days'" in pg_sql
+    assert "'BED-01','BED-02','BED-03','BED-04'" in pg_sql

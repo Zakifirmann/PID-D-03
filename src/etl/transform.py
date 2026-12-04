@@ -124,6 +124,7 @@ def evaluate_historical_dosing_recommendations(
     pump_devices_by_zone: Dict[str, str],
     cooldown_minutes: int = 15,
     window_minutes: int = 10,
+    min_samples: int = 1,
 ) -> List[DosingRecommendation]:
     """Chronologically apply shared 10-minute Dosing Recommendation rules with Cooldown."""
     nutrient = sorted(
@@ -168,6 +169,7 @@ def evaluate_historical_dosing_recommendations(
             cooldown_minutes=cooldown_minutes,
             pump_devices_by_zone=pump_devices_by_zone,
             commit_cooldown=True,
+            min_samples=min_samples,
         )
         recommendations.extend(emitted)
 
@@ -327,6 +329,7 @@ def build_star_schema_bundle(
     cleaned_df: pd.DataFrame,
     catalog: MasterCatalog,
     cooldown_minutes: int = 15,
+    min_samples: int = 1,
 ) -> StarSchemaBundle:
     """Build hourly facts, shared-rule Alerts, Dosing Recommendations, and dim_time rows."""
     if cleaned_df.empty:
@@ -351,6 +354,7 @@ def build_star_schema_bundle(
         thresholds_by_zone=thresholds_by_zone,
         pump_devices_by_zone=pump_devices,
         cooldown_minutes=cooldown_minutes,
+        min_samples=min_samples,
     )
     hourly_facts = compute_hourly_zone_facts(dedup_df, cleaned_readings, thresholds_by_zone)
 

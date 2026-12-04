@@ -56,7 +56,7 @@ Seluruh kredensial default didefinisikan melalui templat `.env.example` untuk ek
 | **MySQL Master Data** | `pid-mysql` | `3306` | DB `greenhouse_master` | User: `pid_user` / Pass: `changeme_mysql_user` |
 | **MongoDB Raw Storage** | `pid-mongodb` | `27017` | DB `greenhouse_raw` (`authSource=admin`) | User: `root` / Pass: `changeme_mongo` |
 | **Mosquitto MQTT** | `pid-mosquitto` | `1883` | Topik `greenhouse/sensors/#` | Tanpa autentikasi (jaringan lokal) |
-| **Kafka (KRaft)** | `pid-kafka` | `9092` | `greenhouse.telemetry.raw`, `greenhouse.recommendations` | Plaintext lokal (`localhost:9092`) |
+| **Kafka (KRaft)** | `pid-kafka` | `9092` | `greenhouse.telemetry.raw`, `greenhouse.alerts`, `greenhouse.recommendations` | Plaintext lokal (`localhost:9092`) |
 
 ### Dashboard Grafana (*Auto-Provisioned*)
 
