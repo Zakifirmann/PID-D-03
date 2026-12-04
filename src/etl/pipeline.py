@@ -87,20 +87,7 @@ def _load_bundle_to_warehouse(
     dim_keys: DimensionKeys,
     loader: WarehouseLoader,
 ) -> Dict[str, int]:
-    dim_time_count = loader.upsert_dim_time(bundle.dim_time_rows)
-    hourly_count = loader.upsert_fact_zone_hourly(bundle.hourly_facts, dim_keys.zones)
-    alert_count = loader.upsert_fact_alerts(bundle.alerts, dim_keys=dim_keys)
-    rec_count = loader.upsert_fact_recommendations(
-        bundle.recommendations,
-        dim_keys=dim_keys,
-        zone_to_crop_code=catalog.zone_to_crop_code(),
-    )
-    return {
-        "dim_time": dim_time_count,
-        "fact_zone_hourly": hourly_count,
-        "fact_alert": alert_count,
-        "fact_recommendation": rec_count,
-    }
+    return loader.load_star_schema_bundle(bundle, catalog=catalog, dim_keys=dim_keys)
 
 
 def task_sync_master_dimensions(

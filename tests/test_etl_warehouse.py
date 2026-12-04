@@ -355,4 +355,117 @@ def test_seam2_postgres_idempotency_audit_separation_and_kriteria3_queries() -> 
             conn.close()
 
 
+def test_warehouse_loader_load_star_schema_bundle_rolls_back_atomically_on_partial_failure(
+    monkeypatch,
+) -> None:
+    import uuid
+    import psycopg2
+    import pytest
+
+    from src.etl.cleaning import clean_raw_readings
+    from src.etl.transform import build_star_schema_bundle
+    from src.etl.warehouse import WarehouseLoader
+
+    env_vals = _load_env()
+    conn = psycopg2.connect(
+        host="127.0.0.1",
+        port=int(str(env_vals.get("WAREHOUSE_PORT", "5432"))),
+        dbname=str(env_vals.get("WAREHOUSE_DB", "greenhouse_dw")),
+        user=str(env_vals.get("WAREHOUSE_USER", "dw_user")),
+        password=str(env_vals.get("WAREHOUSE_PASSWORD", "changeme_dw_pass")),
+    )
+    schema_name = f"etl_atomic_{uuid.uuid4().hex[:10]}"
+    schema_sql = (PROJECT_ROOT / "src" / "sql" / "postgres" / "warehouse_schema.sql").read_text(
+        encoding="utf-8"
+    )
+    try:
+        with conn.cursor() as cur:
+            cur.execute(f'CREATE SCHEMA "{schema_name}"')
+            cur.execute(f'SET search_path TO "{schema_name}"')
+            cur.execute(schema_sql)
+        conn.commit()
+
+        catalog = _sample_catalog()
+        raw_docs = [
+            _reading("BED-01-NUT-1", "nutrient", "BED-01", "2026-11-20T10:00:00Z", {"ph": 6.9, "ec_ms_cm": 1.5, "water_temp_c": 21.0}),
+            _reading("BED-01-NUT-1", "nutrient", "BED-01", "2026-11-20T10:05:00Z", {"ph": 6.9, "ec_ms_cm": 1.5, "water_temp_c": 21.0}),
+        ]
+        cleaned_df, _, _ = clean_raw_readings(raw_docs, source="backfill")
+        bundle = build_star_schema_bundle(cleaned_df, catalog, cooldown_minutes=15)
+
+        loader = WarehouseLoader(conn=conn)
+        dim_keys = loader.sync_master_dimensions(catalog)
+
+        def _count_bundle_tables() -> dict[str, int]:
+            tables = ("dim_time", "fact_zone_hourly", "fact_alert", "fact_recommendation")
+            counts: dict[str, int] = {}
+            with conn.cursor() as cur:
+                for tbl in tables:
+                    cur.execute(f"SELECT COUNT(*) FROM {tbl}")
+                    counts[tbl] = int(cur.fetchone()[0])
+            return counts
+
+        with monkeypatch.context() as mp:
+            def _fail_recommendations(*_args, **_kwargs):
+                raise RuntimeError("mid-bundle failure")
+
+            mp.setattr(loader, "upsert_fact_recommendations", _fail_recommendations)
+            with pytest.raises(RuntimeError, match="mid-bundle failure"):
+                loader.load_star_schema_bundle(bundle, catalog=catalog, dim_keys=dim_keys)
+
+        assert _count_bundle_tables() == {
+            "dim_time": 0,
+            "fact_zone_hourly": 0,
+            "fact_alert": 0,
+            "fact_recommendation": 0,
+        }
+
+        loaded = loader.load_star_schema_bundle(bundle, catalog=catalog, dim_keys=dim_keys)
+        assert loaded == {
+            "dim_time": 1,
+            "fact_zone_hourly": 1,
+            "fact_alert": 2,
+            "fact_recommendation": 1,
+        }
+        assert _count_bundle_tables() == loaded
+    finally:
+        conn.rollback()
+        try:
+            with conn.cursor() as cur:
+                cur.execute(f'DROP SCHEMA IF EXISTS "{schema_name}" CASCADE')
+            conn.commit()
+        finally:
+            conn.close()
+
+
+def test_etl_runner_loads_dotenv_before_env_example_without_overriding_shell_env(
+    tmp_path,
+    monkeypatch,
+) -> None:
+    import os
+    from src.etl.runner import _load_local_env_defaults
+
+    (tmp_path / ".env.example").write_text(
+        "TEST_PID_SHELL=from_example\n"
+        "TEST_PID_DOTENV=from_example\n"
+        "TEST_PID_EXAMPLE_ONLY=only_in_example\n",
+        encoding="utf-8",
+    )
+    (tmp_path / ".env").write_text(
+        "TEST_PID_SHELL=from_dotenv\n"
+        "TEST_PID_DOTENV=from_dotenv\n",
+        encoding="utf-8",
+    )
+
+    monkeypatch.setenv("TEST_PID_SHELL", "from_shell")
+    monkeypatch.delenv("TEST_PID_DOTENV", raising=False)
+    monkeypatch.delenv("TEST_PID_EXAMPLE_ONLY", raising=False)
+
+    _load_local_env_defaults(project_root=tmp_path)
+
+    assert os.environ["TEST_PID_SHELL"] == "from_shell"
+    assert os.environ["TEST_PID_DOTENV"] == "from_dotenv"
+    assert os.environ["TEST_PID_EXAMPLE_ONLY"] == "only_in_example"
+
+
 
