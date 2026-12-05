@@ -1,8 +1,17 @@
-# Laporan Teknis Proyek Akhir PID — Topik 3 Bagian A: Greenhouse Hidroponik
+# Laporan Teknis Proyek Akhir PID - Topik 3 Bagian A: Greenhouse Hidroponik
 
 **Kelompok:** `PID-D-03` (**Kelas D, Kelompok 03**)  
-**Topik & Varian:** Topik 3 — *Smart Greenhouse / Precision Agriculture* (**Bagian A / Varian A: Greenhouse Hidroponik**)  
-**Tanggal Pengukuran Sistem Aktual:** 24 November 2026 (`2026-11-24T15:06Z`–`15:33Z`, dengan data historis 7 hari `2026-11-17T15:00Z`–`2026-11-24T15:00Z`)
+**Topik & Varian:** Topik 3 - *Smart Greenhouse / Precision Agriculture* (**Bagian A / Varian A: Greenhouse Hidroponik**)  
+**Tanggal Pengukuran Sistem Aktual:** 24 November 2026 (`2026-11-24T15:06Z` s.d. `15:33Z`, dengan data historis 7 hari `2026-11-17T15:00Z` s.d. `2026-11-24T15:00Z`)  
+**Verifikasi Ulang End-to-End:** 5 Desember 2026 melalui `./scripts/smoke_test.sh --clean-run --with-pytest` (`76 passed`)
+
+### Daftar Anggota Kelompok (`PID-D-03`)
+
+| Nama | NIM | Peran / Komponen Utama |
+| --- | --- | --- |
+| Ridhwan Lathifan Faza | `245150307111038` | - |
+| Muhammad Zaki Firmansyah | `245150300111042` | - |
+| Muhammad Minanur Rohman | `245150300111053` | - |
 
 ---
 
@@ -60,7 +69,10 @@ Pengukuran nyata dilakukan setelah eksekusi bersih `docker compose down -v && do
 | `pid-grafana` | Grafana 10.4.2 (`GOMEMLIMIT=192MiB`) | `256.0 MiB` | `91.61 MiB` | `85.14 MiB` | `False` |
 | **Total (11 Kontainer Aktif)** | **Seluruh Stack** | **`5568.0 MiB` (`5.44 GiB`)** | **`2127.66 MiB (2.08 GiB)`** | **`2153.91 MiB (2.10 GiB)`** | **0 OOM** |
 
-> *Catatan:* Angka `5568.0 MiB` adalah jumlah pagu batas maksimal (`mem_limit`) seluruh 11 container aktif (`pid-init-backfill` memakai batas `256.0 MiB` lalu berhenti dengan kode `0` sebelum Airflow berjalan), sedangkan pemakaian RAM gabungan aktual tetap berada di **`2,08–2,10 GiB`** (≤ ~5,0 GiB sesuai ADR-0001).
+> *Catatan:* Angka `5568.0 MiB` adalah jumlah pagu batas maksimal (`mem_limit`) seluruh 11 container aktif (`pid-init-backfill` memakai batas `256.0 MiB` lalu berhenti dengan kode `0` sebelum Airflow berjalan), sedangkan pemakaian RAM gabungan aktual tetap berada di **`2,08-2,10 GiB`** (≤ ~5,0 GiB sesuai ADR-0001).
+
+![Status Kontainer dan Pemakaian RAM Docker](assets/screenshots/03-docker-status-ram.png)
+*Gambar 1.1: Bukti seluruh 11 kontainer aktif berjalan sehat (`running`/`healthy`) dengan pemakaian RAM di bawah anggaran ADR-0001 (≤ ~5,0 GiB).*
 
 ---
 
@@ -82,19 +94,44 @@ Setiap `Telemetry Reading` wajib memuat 5 field (`device_id`, `device_type`, `zo
     "source": "live"
   }
   ```
-- **Contoh Skema Tipe `climate`:** `data` berisi `air_temp_c`, `humidity_pct`, dan `light_lux`.
-- **Contoh Skema Tipe `pump`:** `data` berisi `pump_on` (`boolean`) dan `dose_ml` (`float`).
+- **Contoh Skema Tipe `climate`:** `data` berisi `air_temp_c`, `humidity_pct`, dan `light_lux`:
+  ```json
+  {
+    "device_id": "BED-01-CLM-1",
+    "device_type": "climate",
+    "zone_id": "BED-01",
+    "timestamp": "2026-12-05T05:08:49Z",
+    "data": { "air_temp_c": 23.4, "humidity_pct": 66.2, "light_lux": 18420.5 },
+    "ingested_at": "2026-12-05T05:08:49.154Z",
+    "source": "live"
+  }
+  ```
+- **Contoh Skema Tipe `pump`:** `data` berisi `pump_on` (`boolean`) dan `dose_ml` (`float`):
+  ```json
+  {
+    "device_id": "BED-01-PUMP-1",
+    "device_type": "pump",
+    "zone_id": "BED-01",
+    "timestamp": "2026-12-05T05:08:49Z",
+    "data": { "pump_on": false, "dose_ml": 0 },
+    "ingested_at": "2026-12-05T05:08:49.162Z",
+    "source": "live"
+  }
+  ```
 - **Topik & Partisi:** MQTT `greenhouse/sensors/{zone_id}/{device_type}/{device_id}` → Kafka `greenhouse.telemetry.raw` (3 partisi, kunci partisi = `zone_id`).
 - **Resolusi Data (ADR-0004):** Jalur `live` memancarkan **1 pesan/detik** per `Device` (~20 pesan/detik; `32.751` dokumen setelah ~27 menit aktif), sedangkan jalur `backfill` 7 hari membangkitkan **1 pesan/menit** per `Device` (`204.520` dokumen mentah di MongoDB dari 10.080 tick × 20 `Device` + `2.920` pesan duplikat).
+
+![Topik Kafka, Dokumen MongoDB Raw, dan Manifest Data Kotor](assets/screenshots/05-kafka-mongo-ingestion.png)
+*Gambar 2.1: Bukti 3 topik Kafka (`greenhouse.telemetry.raw`, `greenhouse.alerts`, `greenhouse.recommendations`), dokumen mentah MongoDB `sensor_readings` (`backfill` 7 hari dan `live`), contoh pesan JSON, serta `dirty_injection_manifest`.*
 
 ### 2.2 Master Data 4 `Zone` & 4 `Crop` (MySQL `greenhouse_master`)
 
 | `zone_id` | `zone_name` | `crop_code` (`crop_name`) | Reservoir (L) | pH Optimal | EC Optimal (mS/cm) | Suhu Air (°C) | Suhu Udara (°C) | Kelembaban (%) |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| `BED-01` | Hydroponic Bed 01 - Selada | `LETTUCE` (Selada) | `250.00` | `5.50–6.50` | `1.20–1.80` | `18.00–24.00` | `18.00–26.00` | `55.00–75.00` |
-| `BED-02` | Hydroponic Bed 02 - Pakcoy | `BOK_CHOY` (Pakcoy) | `250.00` | `6.00–7.00` | `1.50–2.20` | `18.00–25.00` | `20.00–28.00` | `55.00–80.00` |
-| `BED-03` | Hydroponic Bed 03 - Kangkung | `WATER_SPINACH` (Kangkung) | `300.00` | `5.50–6.50` | `1.40–2.00` | `20.00–26.00` | `22.00–30.00` | `60.00–80.00` |
-| `BED-04` | Hydroponic Bed 04 - Tomat Ceri | `CHERRY_TOMATO` (Tomat Ceri) | `350.00` | `5.80–6.50` | `2.00–2.40` | `19.00–25.00` | `20.00–29.00` | `50.00–75.00` |
+| `BED-01` | Hydroponic Bed 01 - Selada | `LETTUCE` (Selada) | `250.00` | `5.50-6.50` | `1.20-1.80` | `18.00-24.00` | `18.00-26.00` | `55.00-75.00` |
+| `BED-02` | Hydroponic Bed 02 - Pakcoy | `BOK_CHOY` (Pakcoy) | `250.00` | `6.00-7.00` | `1.50-2.20` | `18.00-25.00` | `20.00-28.00` | `55.00-80.00` |
+| `BED-03` | Hydroponic Bed 03 - Kangkung | `WATER_SPINACH` (Kangkung) | `300.00` | `5.50-6.50` | `1.40-2.00` | `20.00-26.00` | `22.00-30.00` | `60.00-80.00` |
+| `BED-04` | Hydroponic Bed 04 - Tomat Ceri | `CHERRY_TOMATO` (Tomat Ceri) | `350.00` | `5.80-6.50` | `2.00-2.40` | `19.00-25.00` | `20.00-29.00` | `50.00-75.00` |
 
 ### 2.3 Daftar Lengkap 20 `Device`
 
@@ -104,6 +141,9 @@ Setiap `Telemetry Reading` wajib memuat 5 field (`device_id`, `device_type`, `zo
 | `BED-02` | `BED-02-NUT-1`, `BED-02-NUT-2` | `BED-02-CLM-1`, `BED-02-CLM-2` | `BED-02-PUMP-1` |
 | `BED-03` | `BED-03-NUT-1`, `BED-03-NUT-2` | `BED-03-CLM-1`, `BED-03-CLM-2` | `BED-03-PUMP-1` |
 | `BED-04` | `BED-04-NUT-1`, `BED-04-NUT-2` | `BED-04-CLM-1`, `BED-04-CLM-2` | `BED-04-PUMP-1` |
+
+![Master Data MySQL Greenhouse](assets/screenshots/04-mysql-master-data.png)
+*Gambar 2.2: Bukti tabel master MySQL `greenhouse_master` berisi 4 `Crop`, 4 `Zone`, dan 20 `Device` (8 `climate`, 8 `nutrient`, 4 `pump`).*
 
 ---
 
@@ -223,7 +263,7 @@ erDiagram
   - `dim_crop`: menyimpan profil ambang optimal nutrisi (`ph_min`/`max`, `ec_min`/`max`, `water_temp_min`/`max`) dan iklim (`air_temp_min`/`max`, `humidity_min`/`max`) untuk 4 `Crop` hasil sinkronisasi dari MySQL.
   - `dim_zone`: menyimpan metadata 4 `Zone` (`BED-01` s.d. `BED-04`), relasi `crop_key`, dan kapasitas reservoir larutan (`reservoir_capacity_l`).
   - `dim_device`: menyimpan daftar 20 `Device` beserta klasifikasi `device_type` (`nutrient`, `climate`, `pump`), `zone_id`, dan waktu pemasangan (`installed_at`).
-  - `dim_time`: dimensi kalender berbutir per jam (`time_key` berformat `YYYYMMDDHH` UTC) yang memuat atribut `date`, `year`, `month`, `day`, `hour`, `day_of_week`, serta flag `is_daytime` (06:00–17:59 waktu lokal greenhouse / UTC simulasi) untuk analisis perbandingan diurnal siang vs malam.
+  - `dim_time`: dimensi kalender berbutir per jam (`time_key` berformat `YYYYMMDDHH` UTC) yang memuat atribut `date`, `year`, `month`, `day`, `hour`, `day_of_week`, serta flag `is_daytime` (06:00-17:59 waktu lokal greenhouse / UTC simulasi) untuk analisis perbandingan diurnal siang vs malam.
 - **Tabel Fakta (3 tabel):**
   - `fact_zone_hourly`: berbutir `(zone_key, time_key)` per `Zone` per jam; merangkum rata-rata dan rentang pH (`avg_ph`, `min_ph`, `max_ph`), `avg_ec`, `avg_water_temp`, `avg_air_temp`, `avg_humidity`, `avg_light_lux`, aktivitas pompa (`total_dose_ml`, `pump_active_minutes`), akumulasi `Out-of-Range Duration` (`out_of_range_minutes_ph`, `out_of_range_minutes_ec`), dan jumlah bacaan bersih (`reading_count`).
   - `fact_alert`: berbutir satu baris per event `Alert` (`alert_id`) yang terjadi pada data bersih, menyimpan `metric_name`, `observed_value`, `threshold_min`, `threshold_max`, `severity`, dan `triggered_at`.
@@ -242,6 +282,9 @@ erDiagram
 | Fakta | `fact_recommendation` | `rec_id` | `161` |
 | Audit DQ | `dq_audit_summary` | `(run_id, source, dirty_type)` | `8` (`4 backfill` + `4 live`) |
 | Serving Real-Time | `rt_zone_aggregates`, `rt_alerts`, `rt_out_of_range_minutes`, `rt_recommendations`, `rt_recommendation_cooldown` | Diperbarui tiap 10 detik oleh Spark `foreachBatch` | `32`, `73`, `112`, `4`, `4` |
+
+![Airflow DAG greenhouse_hourly_etl Success](assets/screenshots/07-airflow-dag-success.png)
+*Gambar 3.1: Bukti orkestrasi Airflow `LocalExecutor` DAG `greenhouse_hourly_etl` menjalankan `sync_master_dimensions >> run_pandas_etl_and_dq_audit >> load_star_schema_facts` dengan status `success`.*
 
 ---
 
@@ -289,18 +332,24 @@ Pada pengujian clean-run aktif, Spark Structured Streaming menerbitkan **4 `Dosi
 
 | `rec_id` | `zone_id` (`pump_device_id`) | `recommendation_type` (`trigger_metric`) | `trigger_avg_value` vs Ambang | `sample_count` | Jendela 10 Menit (UTC) | `recommended_dose_ml` | `cooldown_until` (UTC) |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| `REC-BED-04-ph_down-20261124T150919Z` | `BED-04` (`BED-04-PUMP-1`) | `ph_down` (`ph`) | `6.501` (> `6.500`) | `324` | `14:59:19`–`15:09:19` | `5.00` | `15:24:19` |
-| `REC-BED-04-add_nutrient-20261124T150939Z` | `BED-04` (`BED-04-PUMP-1`) | `add_nutrient` (`ec_ms_cm`) | `1.999` (< `2.000`) | `366` | `14:59:39`–`15:09:39` | `10.00` | `15:24:39` |
-| `REC-BED-02-ph_down-20261124T151039Z` | `BED-02` (`BED-02-PUMP-1`) | `ph_down` (`ph`) | `7.001` (> `7.000`) | `482` | `15:00:39`–`15:10:39` | `5.00` | `15:25:39` |
-| `REC-BED-02-add_nutrient-20261124T151109Z` | `BED-02` (`BED-02-PUMP-1`) | `add_nutrient` (`ec_ms_cm`) | `1.499` (< `1.500`) | `542` | `15:01:09`–`15:11:09` | `10.00` | `15:26:09` |
+| `REC-BED-04-ph_down-20261124T150919Z` | `BED-04` (`BED-04-PUMP-1`) | `ph_down` (`ph`) | `6.501` (> `6.500`) | `324` | `14:59:19`-`15:09:19` | `5.00` | `15:24:19` |
+| `REC-BED-04-add_nutrient-20261124T150939Z` | `BED-04` (`BED-04-PUMP-1`) | `add_nutrient` (`ec_ms_cm`) | `1.999` (< `2.000`) | `366` | `14:59:39`-`15:09:39` | `10.00` | `15:24:39` |
+| `REC-BED-02-ph_down-20261124T151039Z` | `BED-02` (`BED-02-PUMP-1`) | `ph_down` (`ph`) | `7.001` (> `7.000`) | `482` | `15:00:39`-`15:10:39` | `5.00` | `15:25:39` |
+| `REC-BED-02-add_nutrient-20261124T151109Z` | `BED-02` (`BED-02-PUMP-1`) | `add_nutrient` (`ec_ms_cm`) | `1.499` (< `1.500`) | `542` | `15:01:09`-`15:11:09` | `10.00` | `15:26:09` |
 
 Sementara pada data historis 7 hari, evaluator bersama yang dipanggil ETL Pandas menghasilkan **`161` `Dosing Recommendation`** di `fact_recommendation` (total **`1.590,00 mL`**) dengan penegakan `Cooldown` 15 menit secara kronologis.
+
+![Dashboard Grafana Real-Time Monitor Bagian Atas](assets/screenshots/06a-grafana-realtime-top.png)
+*Gambar 5.1: Dashboard Grafana `Greenhouse Real-Time Monitor` (bagian atas): status kepatuhan ambang 4 `Zone`, grafik window 5 & 30 menit, serta `Out-of-Range Duration`.*
+
+![Dashboard Grafana Real-Time Monitor Bagian Bawah](assets/screenshots/06b-grafana-realtime-bottom.png)
+*Gambar 5.2: Dashboard Grafana `Greenhouse Real-Time Monitor` (bagian bawah): tabel live `Alert` dan tabel live `Dosing Recommendation` lengkap dengan kolom keterlacakan dan status `Cooldown`.*
 
 ---
 
 ## 6. Tiga Temuan Berbasis Data Nyata (Historis 7 Hari + Streaming)
 
-### Temuan 1 — `BED-04` (Tomat Ceri) Paling Sering di Luar Kondisi Optimal, Didominasi Penyimpangan EC *(Jawaban Query Kriteria #3A)*
+### Temuan 1: `BED-04` (Tomat Ceri) Paling Sering di Luar Kondisi Optimal, Didominasi Penyimpangan EC *(Jawaban Query Kriteria #3A)*
 
 Query analitik Star Schema `SQL_ZONE_MOST_OUT_OF_RANGE` (`fact_zone_hourly` + `fact_alert` + `dim_zone` + `dim_crop`) menghasilkan peringkat berikut:
 
@@ -311,9 +360,9 @@ Query analitik Star Schema `SQL_ZONE_MOST_OUT_OF_RANGE` (`fact_zone_hourly` + `f
 | 3 | `BED-03` | Kangkung (Water Spinach) | `363` | `1.749` | `2.112` | `3.996` (`3.417` EC, `579` pH) | `1.832` (`21.984,0 mL`) |
 | 4 | `BED-01` | Selada (Lettuce) | `221` | `1.640` | `1.861` | `3.557` (`3.136` EC, `421` pH) | `1.344` (`10.752,0 mL`) |
 
-**Analisis:** **`BED-04` (`Tomat Ceri`) menempati posisi #1** dengan **`3.020` menit** `Out-of-Range Duration` (62,3% lebih tinggi dibanding `BED-01`) dan **`5.695` `Alert`**. Faktor utamanya adalah pita toleransi EC Tomat Ceri yang sempit (`2.00–2.40 mS/cm`, lebar `0.40 mS/cm` dibanding `0.60–0.70 mS/cm` pada `Crop` lain) serta intensitas *drift* tinggi (`1.5`), sehingga `76,3%` deviasi di `BED-04` dan `75,8%` total `Alert` greenhouse (`13.442` dari `17.723`) dipicu oleh `ec_ms_cm`.
+**Analisis:** **`BED-04` (`Tomat Ceri`) menempati posisi #1** dengan **`3.020` menit** `Out-of-Range Duration` (62,3% lebih tinggi dibanding `BED-01`) dan **`5.695` `Alert`**. Faktor utamanya adalah pita toleransi EC Tomat Ceri yang sempit (`2.00-2.40 mS/cm`, lebar `0.40 mS/cm` dibanding `0.60-0.70 mS/cm` pada `Crop` lain) serta intensitas *drift* tinggi (`1.5`), sehingga `76,3%` deviasi di `BED-04` dan `75,8%` total `Alert` greenhouse (`13.442` dari `17.723`) dipicu oleh `ec_ms_cm`.
 
-### Temuan 2 — `BED-01` Mendominasi Total `Dosing Recommendation` Harian (`157` dari `161` Event) Akibat Drift Lambat di Tepi Ambang *(Jawaban Query Kriteria #3B)*
+### Temuan 2: `BED-01` Mendominasi Total `Dosing Recommendation` Harian (`157` dari `161` Event) Akibat Drift Lambat di Tepi Ambang *(Jawaban Query Kriteria #3B)*
 
 Query `SQL_RECOMMENDATIONS_PER_ZONE_PER_DAY` (`fact_recommendation` + `dim_zone` + `dim_time`) menunjukkan sebaran **`161` `Dosing Recommendation`** (`1.590,00 mL`) selama rentang 7 hari (`2026-11-17` s.d. `2026-11-24`):
 
@@ -329,9 +378,9 @@ Query `SQL_RECOMMENDATIONS_PER_ZONE_PER_DAY` (`fact_recommendation` + `dim_zone`
 | `2026-11-24` | `14` (`140,00 mL`) | `0` | `0` | `14` | `140,00` |
 | **Total 7 Hari** | **`157` (`1.570,00 mL`)** | **`2` (`15,00 mL`)** | **`2` (`15,00 mL`)** | **`161`** | **`1.590,00`** |
 
-**Analisis:** Kontras dengan Temuan 1, `BED-01` menghasilkan **`157` rekomendasi (`97,5%` dari total)** — terdiri atas `156 × add_water` (rata-rata pemicu `ec_ms_cm = 1.804`) dan `1 × add_nutrient` (`1.199`) — sedangkan `BED-02` dan `BED-04` masing-masing hanya `2` rekomendasi di awal jendela dan `BED-03` `0`. Hal ini terjadi karena dengan intensitas *drift* paling kecil (`0.8`), EC pada `BED-01` melampaui ambang `1.80 mS/cm` secara perlahan tanpa langsung menembus histeresis pompa (`1.86 mS/cm`), sehingga rata-rata 10 menit konsisten memicu `add_water` tiap kali `Cooldown` 15 menit berakhir (`21–24` kali/hari). Sebaliknya, pada `BED-03`/`BED-04`, deviasi tajam segera memicu pompa pemulihan sebelum rata-rata jendela per jam melampaui ambang penahan.
+**Analisis:** Kontras dengan Temuan 1, `BED-01` menghasilkan **`157` rekomendasi (`97,5%` dari total)** (terdiri atas `156 × add_water` dengan rata-rata pemicu `ec_ms_cm = 1.804` dan `1 × add_nutrient` dengan rata-rata `1.199`), sedangkan `BED-02` dan `BED-04` masing-masing hanya `2` rekomendasi di awal jendela dan `BED-03` `0`. Hal ini terjadi karena dengan intensitas *drift* paling kecil (`0.8`), EC pada `BED-01` melampaui ambang `1.80 mS/cm` secara perlahan tanpa langsung menembus histeresis pompa (`1.86 mS/cm`), sehingga rata-rata 10 menit konsisten memicu `add_water` tiap kali `Cooldown` 15 menit berakhir (`21-24` kali/hari). Sebaliknya, pada `BED-03`/`BED-04`, deviasi tajam segera memicu pompa pemulihan sebelum rata-rata jendela per jam melampaui ambang penahan.
 
-### Temuan 3 — Kurva Diurnal Siang–Malam Terkonfirmasi Tajam dan Pipeline Beroperasi Stabil di Bawah 43% Anggaran RAM
+### Temuan 3: Kurva Diurnal Siang-Malam Terkonfirmasi Tajam dan Pipeline Beroperasi Stabil di Bawah 43% Anggaran RAM
 
 Agregasi `fact_zone_hourly` bergabung dengan `dim_time` membuktikan perbedaan diurnal yang realistis antara siang (`is_daytime = true`) dan malam (`is_daytime = false`):
 
@@ -340,12 +389,28 @@ Agregasi `fact_zone_hourly` bergabung dengan `dim_time` membuktikan perbedaan di
 | **Siang Hari (`is_daytime = true`)** | **`22.298,5 lux`** | **`25,90 °C`** | **`22,76 °C`** | **`61,53 %`** | `6,155` | `1,815` |
 | **Malam Hari (`is_daytime = false`)** | **`1,0 lux`** | **`22,36 °C`** | **`20,99 °C`** | **`70,93 %`** | `6,153` | `1,816` |
 
-Cahaya turun hingga mendekati nol pada malam hari (`1,0 lux`), suhu udara dan air turun masing-masing `3,54 °C` dan `1,77 °C`, serta kelembaban naik berlawanan arah sebesar `9,40` poin persen, sementara pH dan EC tetap terkendali oleh siklus dosing. Seluruh validasi otomatis (Seam 1, Seam 2, dan Seam 3 *clean-run*) lulus 100% dengan konsumsi RAM gabungan **`2,08–2,10 GiB`** (≤ `42%` dari batas `5,00 GiB` ADR-0001) dan nol insiden OOM kill.
+Cahaya turun hingga mendekati nol pada malam hari (`1,0 lux`), suhu udara dan air turun masing-masing `3,54 °C` dan `1,77 °C`, serta kelembaban naik berlawanan arah sebesar `9,40` poin persen, sementara pH dan EC tetap terkendali oleh siklus dosing. Seluruh validasi otomatis (Seam 1, Seam 2, dan Seam 3 *clean-run*) lulus 100% dengan konsumsi RAM gabungan **`2,08-2,10 GiB`** (≤ `42%` dari batas `5,00 GiB` ADR-0001) dan nol insiden OOM kill.
+
+![Dashboard Grafana Historical Analytics dan Data Quality](assets/screenshots/08-grafana-historical.png)
+*Gambar 6.1: Dashboard Grafana `Greenhouse Historical Analytics & Data Quality`: tren diurnal 7 hari, peringkat `Zone` paling sering keluar kondisi optimal (`BED-04`), total `Dosing Recommendation` harian per `Zone` (`BED-01`), dan rekonsiliasi `Data Quality Audit` (`backfill` & `live`).*
 
 ---
 
-## 7. Pernyataan Transparan Penggunaan AI Generatif
+## 7. Pengujian Otomatis Pipeline & Fitur Bonus
+
+Sesuai kriteria bonus pada rubrik penilaian (**pengujian otomatis pipeline**), proyek dilengkapi rangkaian pengujian otomatis terstruktur dan integrasi berkelanjutan tanpa menambah beban memori kontainer:
+
+- **Suite Pengujian Otomatis `pytest` (`76` pengujian):** Mencakup pengujian logika offline (simulator, bridge MQTT-Kafka, aturan Spark & `Dosing Recommendation`, Pandas ETL, serta kontrak dokumentasi & higiene repositori) serta pengujian integrasi langsung terhadap layanan Docker (MySQL, MongoDB, PostgreSQL, Airflow, dan Grafana).
+- **Verifikasi End-to-End & Audit RAM (`scripts/smoke_test.sh`):** Menyediakan eksekusi otomatis `--clean-run --with-pytest` dari kondisi nol (`docker compose down -v && docker compose up --build -d`) untuk memeriksa status sehat seluruh kontainer, ketersediaan data backfill 7 hari + aliran live, eksekusi Spark + `Cooldown`, keberhasilan DAG Airflow, aksesibilitas HTTP 200 Grafana, serta audit batas RAM ADR-0001.
+- **GitHub Actions CI (`.github/workflows/ci.yml`):** Menjalankan `pytest -m "not integration" tests/ -v` secara otomatis pada setiap `push` dan `pull_request` ke branch `main`.
+
+![Hasil Pengujian Otomatis Smoke Test dan Pytest](assets/screenshots/09-smoke-test-passed.png)
+*Gambar 7.1: Bukti eksekusi `./scripts/smoke_test.sh --with-pytest`: seluruh pemeriksaan pipeline end-to-end dan `76` pengujian `pytest` lulus (`PASSED`).*
+
+---
+
+## 8. Pernyataan Transparan Penggunaan AI Generatif
 
 Sesuai kebijakan AI Generatif pada panduan proyek akhir, kelompok menyatakan secara transparan bahwa asisten AI generatif (**Antigravity** dengan model **Gemini**) digunakan sebagai alat bantu pengembangan melalui alur rekayasa terstruktur (**grilling** keputusan arsitektur, penyusunan **spec** dan **vertical-slice tickets**, siklus **TDD**, serta **two-axis code-review**):
-- **Bagian yang dibantu AI:** perancangan struktur ADR & spesifikasi, penyusunan kode simulator, bridge MQTT–Kafka, Spark Structured Streaming & evaluator `Dosing Recommendation`, pipeline Pandas ETL + loader Star Schema, DAG Airflow, provisioning JSON/YAML Grafana, penulisan suite pengujian otomatis (`pytest` & *smoke test* Seam 3), serta penyusunan draf `README.md` dan `laporan.md`.
+- **Bagian yang dibantu AI:** perancangan struktur ADR & spesifikasi, penyusunan kode simulator, bridge MQTT-Kafka, Spark Structured Streaming & evaluator `Dosing Recommendation`, pipeline Pandas ETL + loader Star Schema, DAG Airflow, provisioning JSON/YAML Grafana, penulisan suite pengujian otomatis (`pytest` & *smoke test* Seam 3), serta penyusunan draf `README.md` dan `laporan.md`.
 - **Verifikasi & Tanggung Jawab Kelompok:** Seluruh kode dijalankan dan diverifikasi secara nyata di lingkungan Docker lokal dari eksekusi bersih (`docker compose down -v && docker compose up --build -d`), seluruh angka pada laporan ini diambil langsung dari query aktual MySQL, MongoDB, PostgreSQL `greenhouse_dw`, dan `docker stats --no-stream`, serta setiap anggota kelompok memahami dan siap menjelaskan mekanisme komponen masing-masing pada sesi demo dan tanya jawab.
