@@ -147,9 +147,14 @@ PID-D-03/
 ├── pytest.ini                   # Konfigurasi marker pytest (offline vs integration)
 ├── README.md                    # Panduan menjalankan, kredensial, tuning, dan pengujian
 ├── laporan.md                   # Laporan teknis final (7 bagian wajib + fitur bonus + bukti)
-├── slides.pdf                   # Salindia presentasi proyek akhir
+├── slides.pdf                   # Salindia presentasi proyek akhir (PDF)
+├── slides.pptx                  # PowerPoint 16:9 (teks/bentuk editable; screenshot tetap gambar)
+├── slides_content.json          # Sumber teks slide; edit dari VS Code
+├── requirements-slides.txt      # Dependensi pembuat presentasi
 ├── video-demo.link              # Tautan video demo (atau berkas video-demo.mp4, maks. 5 mnt)
 ├── assets/screenshots/          # Kumpulan screenshot bukti pemenuhan seluruh requirement
+├── assets/reference/            # Ilustrasi yang diekstrak dari PDF referensi presentasi
+├── scripts/build_slides.py      # Bangun ulang PPTX setelah mengedit slides_content.json
 ├── scripts/smoke_test.sh        # Pembungkus Seam 3 smoke test + --clean-run + --with-pytest
 ├── src/
 │   ├── simulator/               # Simulator diurnal 20 Device, Dirty Data Injection, & 7d backfill
@@ -165,3 +170,12 @@ PID-D-03/
 ├── tests/                       # Suite pytest Seam 1, Seam 2, & kontrak Seam 3/dokumentasi
 └── refleksi/                    # Direktori refleksi individu anggota (NIM_Nama.md)
 ```
+
+Untuk mengubah teks slide di VS Code, edit `slides_content.json`, lalu bangun ulang PPTX:
+
+```bash
+python -m pip install -r requirements-slides.txt
+python scripts/build_slides.py
+```
+
+Presentasi terdiri dari 12 slide; slide 11 merangkum hasil proyek, sedangkan “Terima kasih” dan “Pertanyaan & diskusi” berada terpisah di slide 12. Slide pembuka dan penutup memakai ilustrasi greenhouse besar di kiri, panel hijau muda, tipografi bergaya tulisan tangan, dan aksen kuning. Slide lain memakai latar krem terang, panel hijau forest, aksen hijau daun dan kuning hangat, serta tipografi Segoe UI yang konsisten. Ilustrasi greenhouse dan petani diambil langsung dari PDF referensi dan disimpan di `assets/reference/`; teks dan bentuk tetap dapat diedit di PowerPoint.

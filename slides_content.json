@@ -1,0 +1,156 @@
+{
+  "group": "PID-D-03",
+  "class": "Kelas D",
+  "topic": "TOPIK 3 | VARIAN A",
+  "title": "Smart Greenhouse",
+  "subtitle": "Hidroponik",
+  "description": "Platform data lokal untuk memantau sensor, membersihkan data, dan menghasilkan rekomendasi nutrisi.",
+  "members": [
+    "Ridhwan Lathifan Faza - 245150307111038",
+    "Muhammad Zaki Firmansyah - 245150300111042",
+    "Muhammad Minanur Rohman - 245150300111053"
+  ],
+  "slides": {
+    "scope": {
+      "section": "Ruang Lingkup",
+      "title": "Dari sensor simulasi ke keputusan yang bisa ditelusuri",
+      "cards": [
+        ["20", "perangkat simulasi", "4 zona hidroponik; sensor nutrisi, iklim, dan pompa."],
+        ["7 hari", "data historis", "Backfill untuk analitik batch dan dashboard historis."],
+        ["4 jenis", "data kotor", "Sengaja disisipkan, dicatat di manifest, lalu diaudit."]
+      ],
+      "goals": [
+        "Telemetri sensor diproses secara real-time melalui MQTT, Kafka, dan Spark Structured Streaming.",
+        "Data mentah tersimpan dengan jejak kualitas yang dapat ditelusuri.",
+        "ETL batch dengan Airflow dan Pandas membentuk star schema di PostgreSQL.",
+        "Dashboard Grafana menyajikan status greenhouse dan tren historis."
+      ]
+    },
+    "architecture": {
+      "section": "Arsitektur",
+      "title": "Satu proyek, dua jalur pemrosesan yang terintegrasi",
+      "live": "Simulator -> MQTT -> MQTT-Kafka bridge -> Kafka -> Spark -> agregat, alert, rekomendasi -> PostgreSQL / Kafka",
+      "batch": "Kafka consumer -> MongoDB raw; MySQL master -> Airflow/Pandas -> star schema -> Grafana"
+    },
+    "quality": {
+      "section": "Data & Kualitas",
+      "title": "Simulasi mencakup skala minimum dan empat cacat data",
+      "cards": [
+        ["20 perangkat", "4 zona x 5 perangkat; sekitar 20 pesan/detik saat live."],
+        ["7 hari", "1 pesan/menit/perangkat; 204.520 dokumen raw termasuk duplikat."],
+        ["9.956 cacat backfill", "4 kategori; 100% terdeteksi pada rekonsiliasi backfill."]
+      ],
+      "rows": [
+        ["Duplikat pesan", "2.920", "2.920", "Deduplicasi"],
+        ["Timestamp tidak konsisten", "2.998", "2.998", "Normalisasi UTC"],
+        ["Nilai null", "1.987", "1.987", "Imputasi / karantina"],
+        ["Nilai di luar rentang", "2.051", "2.051", "Karantina analitik"]
+      ],
+      "note": "Ground-Truth Manifest mencatat jumlah injeksi terpisah dari dokumen telemetry."
+    },
+    "signature": {
+      "section": "Tantangan Signature",
+      "title": "Rekomendasi dosis memakai aturan ambang + cooldown",
+      "window": "Rata-rata 10 menit",
+      "min_samples": "Minimal 3 sampel nutrisi per evaluasi",
+      "cooldown": "Cooldown 15 menit",
+      "cooldown_scope": "Per zona x jenis rekomendasi; disimpan di PostgreSQL",
+      "rules": [
+        ["pH di bawah ambang", "Action: ph_up"],
+        ["pH di atas ambang", "Action: ph_down"],
+        ["EC di bawah ambang", "Action: add_nutrient"],
+        ["EC di atas ambang", "Action: add_water"]
+      ],
+      "note": "Contoh live BED-04: pH 6.501 > 6.500 -> ph_down 5 mL (324 sampel); cooldown 15 menit."
+    },
+    "batch": {
+      "section": "Batch & Warehouse",
+      "title": "ETL memisahkan kualitas data dari fakta analitik",
+      "steps": [
+        ["Baca raw", "MongoDB\nbackfill + live"],
+        ["Bersihkan", "Pandas\nnormalize / dedupe"],
+        ["Audit DQ", "Manifest vs\ndetected counts"],
+        ["Muat", "Airflow\nPostgreSQL"]
+      ],
+      "dimensions": "crop / zone / device / time",
+      "facts": "zone hourly / alert / recommendation",
+      "cleaning": [
+        "Timestamp: dinormalisasi ke UTC",
+        "Duplikat: deduplikasi berdasarkan device + waktu",
+        "Null: imputasi median lokal atau karantina",
+        "Nilai mustahil: dikeluarkan dari fakta analitik"
+      ]
+    },
+    "realtime": {
+      "section": "Bukti Dashboard",
+      "title": "Dashboard real-time memperlihatkan kondisi setiap zona",
+      "image": "assets/screenshots/06-grafana-realtime-combined.png",
+      "items": [
+        "Status 4 zona dan kepatuhan ambang",
+        "Tren pH dan EC pada window 5 menit",
+        "Alert live pada tiap zona",
+        "Tabel rekomendasi dosis dan status cooldown"
+      ],
+      "footer": "Auto-refresh dashboard"
+    },
+    "historical": {
+      "section": "Analitik Historis",
+      "title": "Dashboard historis menghubungkan tren, rekomendasi, dan audit",
+      "image": "assets/screenshots/08-grafana-historical.png",
+      "findings_period": "TEMUAN 17-24 NOV 2026",
+      "dashboard_period": "Screenshot: 28 Nov-5 Des 2026",
+      "findings": [
+        {
+          "criterion": "3A",
+          "value": "3.020 menit",
+          "label": "BED-04 | TOMAT CERI",
+          "description": "Paling lama di luar kondisi optimal; tercatat 5.695 alert, mayoritas terkait EC."
+        },
+        {
+          "criterion": "3B",
+          "value": "157 dari 161",
+          "label": "BED-01 | SELADA",
+          "description": "Rekomendasi dosis selama 7 hari (97,5% dari total)."
+        }
+      ],
+      "footer": "Warehouse PostgreSQL"
+    },
+    "validation": {
+      "section": "Bukti sistem",
+      "title": "Ingestion dan orkestrasi berjalan end-to-end",
+      "demo_images": [
+        {
+          "path": "assets/screenshots/05-kafka-mongo-ingestion.png",
+          "label": "Kafka, MongoDB raw, dan manifest data kotor"
+        },
+        {
+          "path": "assets/screenshots/07-airflow-dag-success.png",
+          "label": "Airflow ETL dan star schema berhasil"
+        }
+      ],
+      "note": "Bukti dashboard real-time dan historis ditampilkan pada slide sebelumnya."
+    },
+    "test_evidence": {
+      "section": "Pengujian",
+      "title": "Clean-run dan pengujian otomatis memverifikasi pipeline",
+      "image": "assets/screenshots/09-smoke-test-passed.png",
+      "items": [
+        "Clean-run membuktikan pipeline berjalan dari layanan hingga dashboard.",
+        "Cakupan verifikasi meliputi container, ingestion, Spark, Airflow, dan dashboard.",
+        "Seluruh 76 tes otomatis lulus.",
+        "RAM gabungan 2,08-2,10 GiB dari batas 5 GiB (maksimal 42%); tanpa OOM kill."
+      ]
+    },
+    "closing": {
+      "section": "Penutup",
+      "title": "Dari data greenhouse menjadi keputusan yang lebih terukur",
+      "takeaways": [
+        ["INTEGRASI", "Streaming real-time dan analitik historis bekerja dalam satu platform lokal."],
+        ["KUALITAS DATA", "Empat jenis data kotor diaudit agar hasil analisis lebih dapat dipercaya."],
+        ["REKOMENDASI", "Aturan ambang dan cooldown membantu memberi rekomendasi dosis yang dapat ditelusuri."]
+      ],
+      "thanks": "Terima kasih",
+      "discussion": "Pertanyaan & diskusi"
+    }
+  }
+}
