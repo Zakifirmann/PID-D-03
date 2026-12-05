@@ -8,6 +8,8 @@ Platform data *end-to-end* 100% lokal menggunakan Docker Compose untuk **Proyek 
 
 - **Docker Engine** dan **Docker Compose v2** (`docker compose version`).
 - **RAM tersedia minimal ~6 GiB** (total pemakaian gabungan seluruh 11 container aktif terukur **`2,08–2,10 GiB`** dari target batas ADR-0001 `≤ ~5,0 GiB`, dengan `mem_limit` eksplisit pada setiap container).
+- **Port host yang perlu kosong:** `3000` (Grafana), `8080` (Airflow), `5432` (PostgreSQL), `3306` (MySQL), `27017` (MongoDB), `1883` (Mosquitto MQTT), dan `9092` (Kafka).
+- **Pengguna Windows:** jalankan seluruh perintah terminal melalui **WSL2** atau **Git Bash**.
 - **Python 3.11+** dengan virtual environment `.venv` lokal (opsional, untuk menjalankan pengujian otomatis `pytest` dan skrip *smoke test* Seam 3 di luar container).
 
 ---
@@ -40,6 +42,14 @@ Platform data *end-to-end* 100% lokal menggunakan Docker Compose untuk **Proyek 
    - `init-backfill` membangkitkan **7 hari data historis** (`1 pesan/menit` per `Device` = `204.520` dokumen mentah termasuk duplikat) beserta `Ground-Truth Manifest` ke MongoDB secara idempoten.
    - `airflow` menjalankan migrasi metadata, membuka jeda DAG `greenhouse_hourly_etl`, lalu memicu `startup_initial_load` otomatis untuk mengisi Star Schema & `Data Quality Audit`.
    - `simulator`, `bridge`, `mongo-consumer`, dan `spark-streaming` mengalirkan `Telemetry Reading` live (`~20 pesan/detik`), menghitung agregat 5/30 menit, menerbitkan `Alert`, mengakumulasi `Out-of-Range Duration`, serta mengevaluasi `Dosing Recommendation` 10 menit dengan penegakan `Cooldown`.
+
+4. Untuk menghentikan layanan setelah selesai, jalankan:
+
+   ```bash
+   docker compose down
+   ```
+
+   *(Gunakan `docker compose down -v` apabila ingin sekaligus membersihkan volume database lokal.)*
 
 ---
 
@@ -84,21 +94,36 @@ Ubah nilai pada berkas `.env` lokal sesuai kebutuhan demo atau pengujian:
 
 Proyek menyediakan suite pengujian otomatis lengkap sebagai pembuktian ketahanan pipeline (lihat juga [tests/README.md](tests/README.md)):
 
-1. **Menjalankan seluruh suite `pytest` (Seam 1, Seam 2, & kontrak Seam 3/dokumentasi):**
+1. **Menyiapkan virtual environment lokal `.venv` (cukup sekali di awal bila ingin menjalankan `pytest` atau *smoke test* dari host):**
+
+   ```bash
+   cd PID-D-03
+   python3 -m venv .venv
+   .venv/bin/pip install pytest pyyaml python-dotenv pandas psycopg2-binary pymysql pymongo paho-mqtt kafka-python-ng
+   ```
+
+2. **Menjalankan pengujian offline saja (tanpa perlu menyalakan Docker):**
+
+   ```bash
+   cd PID-D-03
+   .venv/bin/pytest -m "not integration" tests/ -v
+   ```
+
+3. **Menjalankan seluruh suite `pytest` (offline + integrasi terhadap layanan Docker yang aktif):**
 
    ```bash
    cd PID-D-03
    .venv/bin/pytest tests/ -v
    ```
 
-2. **Menjalankan *smoke test* otomatis end-to-end (Seam 3) pada stack yang sudah berjalan:**
+4. **Menjalankan *smoke test* otomatis end-to-end (Seam 3) pada stack yang sudah berjalan:**
 
    ```bash
    cd PID-D-03
    ./scripts/smoke_test.sh
    ```
 
-3. **Menjalankan verifikasi *cold boot* penuh dari nol + Audit RAM ADR-0001 + seluruh `pytest`:**
+5. **Menjalankan verifikasi *cold boot* penuh dari nol + Audit RAM ADR-0001 + seluruh `pytest`:**
 
    ```bash
    cd PID-D-03
@@ -109,18 +134,22 @@ Proyek menyediakan suite pengujian otomatis lengkap sebagai pembuktian ketahanan
 
 ---
 
-## Struktur Direktori & Pengingat Berkas Pengumpulan W6
+## Struktur Direktori
 
 ```text
 PID-D-03/
+├── .dockerignore                # Mengecualikan berkas lokal agar build image Docker tetap ramping
 ├── .env.example                 # Templat variabel environment (tanpa kata sandi pribadi)
 ├── .gitattributes               # Menjaga line ending LF untuk skrip *.sh
+├── .github/workflows/ci.yml     # CI otomatis untuk menjalankan pengujian offline pytest
 ├── .gitignore                   # Mengecualikan .env, .venv/, volume DB, cache, dan artefak sementara
 ├── docker-compose.yml           # Definisi seluruh layanan 9 komponen + mem_limit ADR-0001
+├── pytest.ini                   # Konfigurasi marker pytest (offline vs integration)
 ├── README.md                    # Panduan menjalankan, kredensial, tuning, dan pengujian
-├── laporan.md                   # Laporan teknis final (7 bagian wajib + temuan berbasis data)
-├── slides.pdf                   # [Placeholder] Salindia presentasi proyek akhir (W6)
-├── video-demo.link              # [Placeholder] Tautan video demo (atau ganti video-demo.mp4, maks. 5 mnt)
+├── laporan.md                   # Laporan teknis final (7 bagian wajib + fitur bonus + bukti)
+├── slides.pdf                   # Salindia presentasi proyek akhir
+├── video-demo.link              # Tautan video demo (atau berkas video-demo.mp4, maks. 5 mnt)
+├── assets/screenshots/          # Kumpulan screenshot bukti pemenuhan seluruh requirement
 ├── scripts/smoke_test.sh        # Pembungkus Seam 3 smoke test + --clean-run + --with-pytest
 ├── src/
 │   ├── simulator/               # Simulator diurnal 20 Device, Dirty Data Injection, & 7d backfill
@@ -134,12 +163,5 @@ PID-D-03/
 │   ├── sql/                     # Skema inisialisasi MySQL & PostgreSQL
 │   └── testing/                 # Modul Seam 3 end-to-end smoke test & RAM audit
 ├── tests/                       # Suite pytest Seam 1, Seam 2, & kontrak Seam 3/dokumentasi
-└── refleksi/                    # Direktori refleksi individu anggota (NIM_Nama.md placeholder tersedia)
+└── refleksi/                    # Direktori refleksi individu anggota (NIM_Nama.md)
 ```
-
-### Pengingat Sisa Berkas Presentasi & Refleksi (W6)
-
-Berkas *placeholder* sudah disiapkan di repositori; sebelum pengumpulan final ke portal kelas/GitHub kelompok, pastikan kelompok mengisi/mengganti berkas non-kode berikut:
-- `slides.pdf` — ganti *placeholder* PDF saat ini dengan salindia presentasi final proyek akhir.
-- `video-demo.link` atau `video-demo.mp4` — isi tautan atau unggah rekaman video demo berdurasi maksimal 5 menit sebagai cadangan bila demo langsung terkendala.
-- `refleksi/NIM_Nama.md` — lengkapi satu berkas refleksi individu untuk setiap anggota kelompok di dalam folder `refleksi/`.
