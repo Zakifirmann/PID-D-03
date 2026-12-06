@@ -9,9 +9,9 @@
 
 | Nama | NIM | Peran / Komponen Utama |
 | --- | --- | --- |
-| Ridhwan Lathifan Faza | `245150307111038` | - |
-| Muhammad Zaki Firmansyah | `245150300111042` | - |
-| Muhammad Minanur Rohman | `245150300111053` | - |
+| Ridhwan Lathifan Faza | `245150307111038` | QA Tantangan Signature (boundary test jendela dosis 10 menit), Presentasi & Demo End-to-End |
+| Muhammad Zaki Firmansyah | `245150300111042` | Ingestion, Streaming & Storage Schema |
+| Muhammad Minanur Rohman | `245150300111053` | Orchestration, Data Quality, Dashboard & CI/Integrasi |
 
 ---
 
@@ -413,4 +413,5 @@ Sesuai kriteria bonus pada rubrik penilaian (**pengujian otomatis pipeline**), p
 
 Sesuai kebijakan AI Generatif pada panduan proyek akhir, kelompok menyatakan secara transparan bahwa asisten AI generatif (**Antigravity** dengan model **Gemini**) digunakan sebagai alat bantu pengembangan melalui alur rekayasa terstruktur (**grilling** keputusan arsitektur, penyusunan **spec** dan **vertical-slice tickets**, siklus **TDD**, serta **two-axis code-review**):
 - **Bagian yang dibantu AI:** perancangan struktur ADR & spesifikasi, penyusunan kode simulator, bridge MQTT-Kafka, Spark Structured Streaming & evaluator `Dosing Recommendation`, pipeline Pandas ETL + loader Star Schema, DAG Airflow, provisioning JSON/YAML Grafana, penulisan suite pengujian otomatis (`pytest` & *smoke test* Seam 3), serta penyusunan draf `README.md` dan `laporan.md`.
+- **Penyuntingan setelah pengembangan:** pengisian tabel peran dan penyusunan draf awal refleksi individu dibantu Copilot SDK berdasarkan panduan kelompok; setiap anggota wajib meninjau dan mengoreksi refleksinya sendiri sebelum pengumpulan.
 - **Verifikasi & Tanggung Jawab Kelompok:** Seluruh kode dijalankan dan diverifikasi secara nyata di lingkungan Docker lokal dari eksekusi bersih (`docker compose down -v && docker compose up --build -d`), seluruh angka pada laporan ini diambil langsung dari query aktual MySQL, MongoDB, PostgreSQL `greenhouse_dw`, dan `docker stats --no-stream`, serta setiap anggota kelompok memahami dan siap menjelaskan mekanisme komponen masing-masing pada sesi demo dan tanya jawab.
