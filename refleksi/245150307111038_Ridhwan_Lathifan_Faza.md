@@ -19,4 +19,4 @@ Saya belajar menggunakan alur fork dan pull request untuk menyumbangkan perubaha
 
 ## 4. Refleksi Penggunaan AI Generatif
 
-AI generatif digunakan sebagai alat bantu untuk pengembangan proyek. Untuk pekerjaan saya, hasil terkait pengujian dan materi presentasi perlu dibandingkan dengan kode serta hasil eksekusi nyata, termasuk menjalankan tes dan memeriksa pipeline Docker Compose. Sesuaikan keterangan alat dan proses ini dengan pengalaman pribadi sebelum pengumpulan.
+Tim menggunakan Antigravity dengan model Gemini sebagai alat bantu pengembangan. Saya memanfaatkannya untuk membantu menyusun struktur materi presentasi dan pengujian batas jendela dosis. Saya memeriksa hasilnya dengan menjalankan `pytest`, meninjau `git diff --check`, dan menjalankan pipeline melalui Docker Compose sebelum demo.
