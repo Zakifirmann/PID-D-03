@@ -19,4 +19,4 @@ Saya belajar bahwa code review dan pengujian integrasi dapat menemukan masalah y
 
 ## 4. Refleksi Penggunaan AI Generatif
 
-AI generatif digunakan sebagai alat bantu saat meninjau dan memperbaiki pipeline. Saya perlu memastikan setiap saran sesuai dengan kode dan kebutuhan sistem melalui tes, CI, serta smoke test Docker Compose. Sesuaikan keterangan alat dan proses ini dengan pengalaman pribadi sebelum pengumpulan.
+Saya menggunakan Antigravity dengan model Gemini sebagai alat bantu saat meninjau dan memperbaiki pipeline. Saya memeriksa saran AI terhadap kode dan kebutuhan sistem, lalu memverifikasi perbaikannya melalui tes, CI, serta smoke test Docker Compose.

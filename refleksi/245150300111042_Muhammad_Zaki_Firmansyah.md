@@ -19,4 +19,4 @@ Saya belajar bahwa kontrak data dan spesifikasi yang disepakati sejak awal memba
 
 ## 4. Refleksi Penggunaan AI Generatif
 
-Tim menggunakan AI generatif sebagai alat bantu pengembangan. Hasilnya tetap perlu diperiksa terhadap spesifikasi dan diuji; untuk komponen yang saya kerjakan, verifikasi dilakukan melalui pengujian otomatis serta pemeriksaan pipeline pada Docker Compose. Sesuaikan keterangan ini dengan alat dan proses yang benar-benar saya gunakan.
+Tim menggunakan Antigravity dengan model Gemini sebagai alat bantu perencanaan, implementasi, dan code review. Untuk komponen yang saya kerjakan, saya memeriksa saran AI terhadap spesifikasi dan memverifikasi hasilnya melalui pengujian otomatis serta eksekusi pipeline pada Docker Compose.
