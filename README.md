@@ -2,6 +2,8 @@
 
 Platform data *end-to-end* 100% lokal menggunakan Docker Compose untuk **Proyek Akhir Pengolahan dan Integrasi Data (PID) — Kelas D, Kelompok 03 (`PID-D-03`)**, **Topik 3 Bagian A / Varian A (Greenhouse Hidroponik)**. Sistem memodelkan **4 `Zone`** (`BED-01` s.d. `BED-04`) dengan **4 `Crop`** dan **20 `Device`** simulasi, menyatukan jalur **streaming real-time** (Mosquitto MQTT → Bridge → Kafka KRaft → MongoDB & Spark Structured Streaming) serta jalur **batch analitik** (backfill 7 hari → Apache Airflow `LocalExecutor` → ETL Pandas + `Data Quality Audit` → Star Schema PostgreSQL → Grafana *auto-provisioned*).
 
+> **Video Demo End-to-End:** [Tonton Video Demo (Google Drive)](https://drive.google.com/file/d/1VjVAeSXfsO04wEgqTkoMebQw0AWItPhY/view?usp=sharing) — tautan cadangan juga tercatat di [video-demo.link](video-demo.link).
+
 ---
 
 ## Prasyarat
